@@ -1839,7 +1839,8 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
                         // name hides an outer one's
                         for k in block.keys.iter() {
                             let name = Value::Symbol(Sym::new(k));
-                            if !names.contains(&name) {
+                            // (a name the block will bind later has no slot number yet)
+                            if matches!(block.get(k), Some(Value::Number(_))) && !names.contains(&name) {
                                 vars.push(CapSource::Local(slot(block.get(k), p.nslots)?));
                                 names.push(name);
                             }

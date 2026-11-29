@@ -62,10 +62,11 @@
 ;;         uses so far, the outer variables it captures, the function it's inside, and every name
 ;;         declared anywhere in this top-level form, and every name a local defmacro binds in
 ;;         it (:declared and :macros, shared by all its functions)
-;;   :lex  the blocks around this point, innermost first — {:fx :names :defs :later :pairs
-;;         :forms}: the variables each one binds, as a dict of name → slot; which slots are unbound
-;;         each time it starts; the names it will bind further on (see "used before it's bound"
-;;         below); and its bindings and forms, where those names are found
+;;   :lex  the blocks around this point, innermost first — {:fx :names :defs :ahead :pairs
+;;         :forms}: what each one's names are, as a dict of name → slot, or, for a name it will
+;;         bind further on, true or (slot) (see "used before it's bound" below); which slots are
+;;         unbound each time it starts; whether it has looked ahead for those names; and its
+;;         bindings and forms, where it finds them
 ;; At the top level :lex is empty, and a `def` is global.
 
 ;; A mutable cell: (b) reads it, (b v) sets it. A box never holds nil, so a missing argument
@@ -90,7 +91,7 @@
 
 ;; A new block, which will bind the names of `pairs` (a let's or loop's) and run `forms`.
 (defn compiler-new-block (fx pairs forms)
-  {:fx fx :names (compiler-box {}) :defs (compiler-box (list)) :later (compiler-box false)
+  {:fx fx :names (compiler-box {}) :defs (compiler-box (list)) :ahead (compiler-box false)
    :pairs pairs :forms forms})
 
 ;; Bind name in block, to a new slot of the block's function. A name bound again in the same
@@ -110,7 +111,7 @@
 (defn compiler-maybe-local? (name cx)
   (dict-has ((dict-get cx :declared)) name))
 
-;; The slot name has in block, or nil.
+;; What :names says of name in block: its slot, true or (slot) if it will be bound, or nil.
 (defn compiler-slot-in (name block)
   (dict-get ((dict-get block :names)) name))
 
@@ -123,40 +124,36 @@
 ;; A closure sees every variable of the scopes around it, also one bound after the closure was
 ;; made: a later `def`, or a later variable of a let (its own included: that's how a function in
 ;; a let calls itself). So before a function inside a block is compiled, the block looks ahead for
-;; the names it will bind (`:later`, a dict; false until then, as it stays for the many blocks
-;; with no function inside). When the function uses one before it's bound, the name gets its slot
-;; then: the closure captures it unbound, which means the global of that name, and the binding,
-;; when it comes, writes through to it. A loop's body can come back to a use from after the
-;; binding, so a loop looks ahead at once, and any use counts, not only a closure's (`:again`). A
-;; name that an outer scope binds too is taken to be that one.
+;; the names it will bind, and puts them in :names as true. (Most blocks have no function inside,
+;; and never look.) When the function uses one before it's bound, the name gets its slot then,
+;; kept as (slot): the closure captures it unbound, which means the global of that name, and the
+;; binding, when it comes, writes through to it. A loop's body can come back to a use from after
+;; the binding, so a loop looks ahead at once, and any use counts, not only a closure's
+;; (`:again`). A name that an outer scope binds too is taken to be that one.
 
-;; Look ahead, unless this block already has: :later gets a dict of the names it will bind, each
-;; with the slot it was given early, or true.
+;; Look ahead, unless this block already has.
 (defn compiler-look-ahead (block)
-  (if ((dict-get block :later))
+  (if ((dict-get block :ahead))
     nil
-    (let (names (list-builder) later {} declared (dict-get (dict-get block :fx) :declared))
-      (for-each p (dict-get block :pairs) (names (head p)))
-      (compiler-defined-in (dict-get block :forms) names)
-      (for-each name (names)
-        (set! later (dict-set later name true))
+    (let (found (list-builder) names ((dict-get block :names))
+          declared (dict-get (dict-get block :fx) :declared))
+      (for-each p (dict-get block :pairs) (found (head p)))
+      (compiler-defined-in (dict-get block :forms) found)
+      (for-each name (found)
+        (if (dict-has names name) nil (set! names (dict-set names name true)))
         (if (dict-has (declared) name) nil (declared (dict-set (declared) name true))))
-      ((dict-get block :later) later))))
+      ((dict-get block :names) names)
+      ((dict-get block :ahead) true))))
 
-;; The slot this name was given early, or nil.
-(defn compiler-early (name block)
-  (let (later ((dict-get block :later))
-        slot (if later (dict-get later name) nil))
-    (if (number? slot) slot nil)))
-
-;; The slot of a name this block will bind, used before then. It starts unbound each time the
-;; block does (as a def's slot).
-(defn compiler-early-slot (name block)
-  (or (compiler-early name block)
-      (let (slot (compiler-new-slot (dict-get block :fx)))
-        ((dict-get block :later) (dict-set ((dict-get block :later)) name slot))
-        ((dict-get block :defs) (cons slot ((dict-get block :defs))))
-        slot)))
+;; The slot of a name this block will bind, used before then, given what :names says of it. It
+;; starts unbound each time the block does (as a def's slot).
+(defn compiler-early-slot (name block place)
+  (if (list? place)
+    (head place)
+    (let (slot (compiler-new-slot (dict-get block :fx)))
+      ((dict-get block :names) (dict-set ((dict-get block :names)) name (list slot)))
+      ((dict-get block :defs) (cons slot ((dict-get block :defs))))
+      slot)))
 
 ;; The names the forms define in the scope they run in: their defs, wherever they are in them,
 ;; except inside forms with a scope of their own. Added to names, a list-builder.
@@ -185,13 +182,13 @@
 (defn compiler-find (name lex here)
   (if (empty? lex)
     nil
-    (let (block (head lex) slot (compiler-slot-in name block))
+    (let (block (head lex) place (compiler-slot-in name block))
       (cond
-        (not (nil? slot)) (list block slot)
-        (and ((dict-get block :later)) (dict-has ((dict-get block :later)) name)
-             (or (dict-get block :again) (!= (compiler-fx-id (dict-get block :fx)) here)))
+        (nil? place) (compiler-find name (tail lex) here)
+        (number? place) (list block place)
+        (or (dict-get block :again) (!= (compiler-fx-id (dict-get block :fx)) here))
           (or (compiler-find name (tail lex) here)
-              (list block (compiler-early-slot name block)))
+              (list block (compiler-early-slot name block place)))
         true (compiler-find name (tail lex) here)))))
 
 (defn compiler-fx-id (fx) (dict-get fx :id))
@@ -252,11 +249,10 @@
 ;; one. A new one is cleared each time its block starts again (`compiler-clears`).
 (defn compiler-def-slot (name cx)
   (let (block (head (dict-get cx :lex))
-        known (compiler-slot-in name block)
-        early (compiler-early name block))
+        known (compiler-slot-in name block))
     (cond
-      (not (nil? known)) known
-      (not (nil? early)) (compiler-name-slot name block early)
+      (number? known) known
+      (list? known) (compiler-name-slot name block (head known))
       true
         (let (slot (compiler-declare name block))
           ((dict-get block :defs) (cons slot ((dict-get block :defs))))
@@ -763,8 +759,9 @@
     (slots)))
 
 (defn compiler-bind-name (name block slot out)
-  (let (known (or (compiler-slot-in name block) (compiler-early name block)))
-    (if known
+  (let (place (compiler-slot-in name block)
+        known (if (list? place) (head place) place))
+    (if (number? known)
       (do (out (list 'push slot) (list 'def-local known) (list 'pop))
           (compiler-name-slot name block known))
       (compiler-name-slot name block slot))))
