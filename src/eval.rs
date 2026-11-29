@@ -34,6 +34,7 @@ pub fn eval(mut expr: Value, mut env: Env) -> Result<Value, LispError> {
                             return quasiquote(items.get(1).unwrap_or(&Value::Null), &env)
                         }
                         "if" => {
+                            need(&items, 3, "if expects a test and a value")?;
                             let c = eval_arg(&items[1], &env)?;
                             expr = if is_truthy(&c) {
                                 items[2].clone()
@@ -59,6 +60,7 @@ pub fn eval(mut expr: Value, mut env: Env) -> Result<Value, LispError> {
                         "fn" | "lambda" => return eval_fn(&items, &env),
                         "defmacro" => return eval_defmacro(&items, &env),
                         "set!" => {
+                            need(&items, 3, "set! expects a name and a value")?;
                             let v = eval(items[2].clone(), env.clone())?;
                             return match &items[1] {
                                 Value::Symbol(name) => {
@@ -69,6 +71,7 @@ pub fn eval(mut expr: Value, mut env: Env) -> Result<Value, LispError> {
                             };
                         }
                         "let" => {
+                            need(&items, 2, "let expects bindings")?;
                             let scope = env::child(&env);
                             if let Value::List(binds) = &items[1] {
                                 // Two accepted binding forms, both sequential (let*-style):
@@ -86,8 +89,9 @@ pub fn eval(mut expr: Value, mut env: Env) -> Result<Value, LispError> {
                                 } else {
                                     for b in binds.iter() {
                                         if let Value::List(pair) = b {
-                                            if let Value::Symbol(name) = &pair[0] {
-                                                let v = eval_arg(&pair[1], &scope)?;
+                                            // without a name and a value it binds nothing, as in the flat form
+                                            if let [Value::Symbol(name), value, ..] = &pair[..] {
+                                                let v = eval_arg(value, &scope)?;
                                                 env::define_sym(&scope, name, v);
                                             }
                                         }
@@ -130,6 +134,7 @@ pub fn eval(mut expr: Value, mut env: Env) -> Result<Value, LispError> {
                             }
                         }
                         "loop" => {
+                            need(&items, 2, "loop expects bindings")?;
                             // Clojure-style: (loop (v1 i1 v2 i2 …) body). `recur` re-enters with new values.
                             let scope = env::child(&env);
                             let mut names: Vec<Sym> = Vec::new();
@@ -242,6 +247,7 @@ pub fn eval(mut expr: Value, mut env: Env) -> Result<Value, LispError> {
                             continue;
                         }
                         "for-each" => {
+                            need(&items, 3, "for-each expects a name and a list")?;
                             if let Value::Symbol(var) = &items[1] {
                                 let lst = eval(items[2].clone(), env.clone())?;
                                 if let Value::List(l) = lst {
@@ -456,6 +462,21 @@ fn head_of<'a>(items: &'a [Value], fallback: &'a str) -> &'a str {
         Some(Value::Symbol(s)) => s,
         _ => fallback,
     }
+}
+
+/// A special form needs at least `n` items, itself included: with fewer it's a syntax error,
+/// before any of them is evaluated.
+#[inline(always)]
+fn need(items: &[Value], n: usize, message: &str) -> Result<(), LispError> {
+    if items.len() < n {
+        return Err(too_short(message));
+    }
+    Ok(())
+}
+
+#[cold]
+fn too_short(message: &str) -> LispError {
+    LispError::InvalidSyntax(message.into())
 }
 
 fn eval_def(items: &[Value], env: &Env) -> Result<Value, LispError> {
