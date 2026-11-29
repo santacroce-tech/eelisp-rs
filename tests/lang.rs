@@ -434,3 +434,24 @@ fn error_with_a_value_prints_it() {
     let it = Interpreter::new();
     assert!(it.eval_str("(error 42)").unwrap_err().to_string().contains("42"));
 }
+
+#[test]
+fn a_special_form_with_parts_missing_is_an_error_not_a_panic() {
+    let it = Interpreter::new();
+    for (src, want) in [
+        ("(if)", "if expects a test and a value"),
+        ("(if 1)", "if expects a test and a value"),
+        ("(set!)", "set! expects a name and a value"),
+        ("(set! x)", "set! expects a name and a value"),
+        ("(let)", "let expects bindings"),
+        ("(loop)", "loop expects bindings"),
+        ("(for-each)", "for-each expects a name and a list"),
+        ("(for-each i)", "for-each expects a name and a list"),
+    ] {
+        let e = it.eval_str(src).unwrap_err();
+        assert_eq!((e.kind(), e.to_string()), ("syntax", format!("Invalid syntax: {want}")), "{src}");
+    }
+    // a binding with no value binds nothing
+    assert_eq!(s(&it, "(let ((a) () (b 2)) b)"), "2");
+    assert_eq!(s(&it, "(try (if) (catch e (dict-get e :kind)))"), "syntax");
+}
