@@ -216,11 +216,10 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    fix on its own: 53 of 98 builtins panic when called with no arguments, such as `(head)`.
 6. Two parameters with the same name, `(fn (a a) …)`: the interpreter uses the first, compiled code
    the second. Found while working on 4; not decided yet.
-7. **Next, and needed before compiled mode can be the default:** the compiler and the reader use
-   the program's globals, so a program that redefines one they use breaks everything compiled
-   after it. Of the 54 they use, compiled code goes wrong for 23 when they're redefined as a function
-   that does something else, and for 28 when redefined as a value: `(def list (list 1 2))`, or a program's own `second`, `drop`
-   or `filter`. They need globals of their own (chapter 25).
+7. **Fixed** (chapter 25, `tests/own_globals.rs`): the compiler and the reader have a global
+   scope of their own, so nothing a program redefines can break them. One internal name is still in
+   the program's scope, `compiler-late-compile`: redefining it breaks only late macros. Turning
+   compiled mode on also no longer replaces prelude functions the program has redefined.
 
 Compiled code resolves local variables to slots and looks up only globals by name, with a cache
 (chapters 6 and 13). For how it compares with the interpreter, see chapter 15.

@@ -2,8 +2,9 @@
 
 *Branch: `exp/register-vm`. Tags: `register-vm-13` (before), `register-vm-14` (late macros),
 `register-vm-15` (names used before they're bound), `register-vm-16` (malformed forms),
-`register-vm-17` (calling something that isn't a function). Tests: `tests/late_macros.rs`,
-`tests/late_defs.rs`, `tests/malformed.rs`, `tests/call_heads.rs`.*
+`register-vm-17` (calling something that isn't a function), `register-vm-18` (the compiler's own
+globals). Tests: `tests/late_macros.rs`, `tests/late_defs.rs`, `tests/malformed.rs`,
+`tests/call_heads.rs`, `tests/own_globals.rs`.*
 
 Compiled code had five known differences from the interpreter, listed in
 [the roadmap](../plans/roadmap.md). Before compiled mode can be the default, each one has to be
@@ -408,5 +409,67 @@ program may define its own `compile` (chapter 7). But nothing protects the built
 functions that the compiler calls.
 
 This is now the seventh on the roadmap's list, and it has to be fixed before compiled mode can be
-the default. It isn't fixed here. The compiler needs globals of its own, while `vm-global-kind` and
+the default. The last section of this chapter fixes it. The compiler needs globals of its own, while `vm-global-kind` and
 `vm-macroexpand`, which ask about the program's names, must still see the program's.
+
+## The compiler's own globals
+
+*Tag: `register-vm-18`. Tests: `tests/own_globals.rs`.*
+
+The tests came first, and went further than the 54 names the compiler and reader use. They
+redefine every global name in the engine, 232 of them, in turn: as a value, a function and a macro,
+696 redefinitions. Each is followed by a program that uses every special form and calls only its
+own functions, and then the name is put back. One engine of each kind runs them all. The interpreter
+gave the same result every time. **Compiled mode gave a different one for 693 of the 696.** That
+isn't 693 names that break the compiler. Once one redefinition had broken it, it stayed broken
+after the name was put back, so the damage could outlast the definition that did it.
+
+### A scope of their own
+
+Turning compiled mode on now makes a second global scope, with new builtins and a new prelude, and
+loads the compiler and reader into it. A compiled function finds its globals in the scope it was
+made in, so nothing in the compiler had to change, and neither did its image. Whatever the program
+redefines is in the other scope, whether it was redefined before compiled mode was turned on or
+after.
+
+But the compiler has to see the program, and it does so through three builtins:
+
+- `vm-global-kind`: what one of the program's names means;
+- `vm-macroexpand`: expand one of the program's macros;
+- `vm-run`: run the code, so its `def`s are the program's.
+
+They used to look in their caller's global scope. That's now the compiler's, so in its scope they're
+replaced by ones that always look in the program's (`vm::register_for`). The order matters. The
+compiler compiles its own prelude first, while the three still mean its own scope, and only then
+are they pointed at the program.
+
+A program can still use `compile`, `compile-run`, `read-all` and `read-top`. They're put in its
+scope, unless it has something by that name. They run with the compiler's globals, but act on the
+program.
+
+### A second bug
+
+Turning compiled mode on recompiles the prelude, and it did that in the program's scope, whatever
+was there. If the program had its own `second`, turning compiled mode on silently put the
+prelude's back. Now a prelude definition is recompiled only if it's still the prelude's: the same
+parameters and the same body, interpreted.
+
+### What it costs
+
+| | before | now |
+|---|---|---|
+| names of the 54 that break the compiler, as a function | 23 | **0** |
+| the same, as a value | 28 | **0** |
+| redefinitions that change the result, of 696 | 693 | **0** |
+| starting in compiled mode (best of 40) | 12.64 ms | 13.09 ms |
+| starting interpreted | 4.18 ms | 4.19 ms |
+| compiling the snippets (best of 15, taking turns) | 15.50 ms | 15.57 ms |
+| loading them | 36.52 ms | 36.99 ms |
+
+Running is 0.99–1.01× (`scripts/ab.sh` against `21b15bf`, the commit before, 6 rounds). The
+machine was busier than for the sections above, so compare within the table, not with them. The
+second scope costs half a millisecond at startup, and that's all that stands out.
+
+One of the compiler's names stays in the program's scope: `compiler-late-compile`, which the VM
+looks up when a late macro turns up. A program that redefines it breaks its late macros and nothing
+else (tried). Names that start with `compiler-` are the compiler's, so that is left as it is.

@@ -103,7 +103,6 @@ fn so_is_a_name_that_was_a_function_when_its_caller_was_compiled() {
 fn and_a_builtin() {
     check(&programs(&["abs"], "", "(def abs 5)"), true);
     check(&programs(&["max"], "", "(def max 5)"), true);
-    // (not a builtin the compiler itself uses: redefining one breaks it, roadmap 7)
     check(&programs(&["str-replace"], "", "(def str-replace 5)"), true);
 }
 
