@@ -74,7 +74,7 @@
 //! | `(tail-call-global f r n)` | the same in tail position |
 //! | `(call-at d r n)` | `d` ← `(r r+1 … r+n)`: the function in register `r`, its arguments after it — the stack's order, function first, for any callee |
 //! | `(tail-call-at r n)` | the same in tail position |
-//! | `(late-macro d r L top form ((name src)…))` | if register `r` holds a macro, expand `form` with it now, run that with the variables listed (`src` is `(local i)` or `(cap i)`), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
+//! | `(late-macro d r L top form (vars…))` | if register `r` holds a macro, expand `form` with it now, run that with the local variables `vars` gives (each `{name slot …}`, or `(name (local i))` or `(name (cap i))`; the first of a name counts), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
 //! | `(jump-if-not x L)` | jump when `x` is false or nil |
 //! | `(return-value x)` | return `x` |
 //!
@@ -1834,6 +1834,18 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
                 let Value::List(given) = &args[5] else { return Err(bad("late-macro's variables must be a list")) };
                 let (mut names, mut vars) = (Vec::new(), Vec::new());
                 for v in given.iter() {
+                    if let Value::Dict(block) = v {
+                        // a block's variables, all in this function's slots; an inner block's
+                        // name hides an outer one's
+                        for k in block.keys.iter() {
+                            let name = Value::Symbol(Sym::new(k));
+                            if !names.contains(&name) {
+                                vars.push(CapSource::Local(slot(block.get(k), p.nslots)?));
+                                names.push(name);
+                            }
+                        }
+                        continue;
+                    }
                     let (name, src) = instr(v)?;
                     let (kind, at) = instr(src.first().unwrap_or(&Value::Null))?;
                     vars.push(match &*kind {
