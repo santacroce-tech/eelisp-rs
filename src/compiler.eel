@@ -58,10 +58,11 @@
 ;; ── where variables live ───────────────────────────────────────────────
 ;;
 ;; The compiler's picture of the program at any point is a context, `cx`:
-;;   :fx   the function being compiled — {:id :slots :caps :parent :declared :macros}: how many slots it
+;;   :fx   the function being compiled — {:id :slots :caps :parent :declared :macros :missed}: how many slots it
 ;;         uses so far, the outer variables it captures, the function it's inside, and every name
 ;;         declared anywhere in this top-level form, and every name a local defmacro binds in
-;;         it (:declared and :macros, shared by all its functions)
+;;         it, and the defs its looks ahead missed (:declared, :macros and :missed, shared by all
+;;         its functions)
 ;;   :lex  the blocks around this point, innermost first — {:fx :names :defs :ahead :pairs
 ;;         :forms}: what each one's names are, as a dict of name → slot, or, for a name it will
 ;;         bind further on, true or (slot) (see "used before it's bound" below); which slots are
@@ -82,7 +83,8 @@
   (set! compiler-fx-n (+ compiler-fx-n 1))
   {:id compiler-fx-n :slots (compiler-box 0) :temps (compiler-box 0) :caps (compiler-box (list)) :parent parent
    :declared (if (nil? parent) (compiler-box {}) (dict-get parent :declared))
-   :macros (if (nil? parent) (compiler-box {}) (dict-get parent :macros))})
+   :macros (if (nil? parent) (compiler-box {}) (dict-get parent :macros))
+   :missed (if (nil? parent) (compiler-box (list)) (dict-get parent :missed))})
 
 (defn compiler-new-slot (fx)
   (let (n ((dict-get fx :slots)))
@@ -129,7 +131,16 @@
 ;; kept as (slot): the closure captures it unbound, which means the global of that name, and the
 ;; binding, when it comes, writes through to it. A loop's body can come back to a use from after
 ;; the binding, so a loop looks ahead at once, and any use counts, not only a closure's
-;; (`:again`). A name that an outer scope binds too is taken to be that one.
+;; (`:again`).
+;;
+;; If an outer scope binds the name too, then until this one is bound it means that one, not the
+;; global: it resolves to (either early outer), the early slot if it's bound and otherwise
+;; whatever it means outside.
+;;
+;; A def that a macro expands to isn't found by looking ahead. When one is compiled in a block
+;; that had looked ahead, its name goes into `:missed`, and the whole form is compiled again with
+;; those names added to every look ahead (`compiler-again`). In a block that doesn't bind one,
+;; it's never bound, so it means what it means outside.
 
 ;; Look ahead, unless this block already has.
 (defn compiler-look-ahead (block)
@@ -139,6 +150,7 @@
           declared (dict-get (dict-get block :fx) :declared))
       (for-each p (dict-get block :pairs) (found (head p)))
       (compiler-defined-in (dict-get block :forms) found)
+      (for-each name ((dict-get (dict-get block :fx) :missed)) (found name))
       (for-each name (found)
         (if (dict-has names name) nil (set! names (dict-set names name true)))
         (if (dict-has (declared) name) nil (declared (dict-set (declared) name true))))
@@ -177,18 +189,18 @@
           true (compiler-defined-in (tail x) names)))
       nil)))
 
-;; The innermost binding of name seen from function `here` (its id), as (block slot); nil when
-;; it's a global.
+;; The innermost binding of name seen from function `here` (its id), as (block slot outside);
+;; nil when it's a global. `outside` is nil, or, if the name may not be bound yet, the blocks
+;; outside that one, where it's looked for until then.
 (defn compiler-find (name lex here)
   (if (empty? lex)
     nil
     (let (block (head lex) place (compiler-slot-in name block))
       (cond
         (nil? place) (compiler-find name (tail lex) here)
-        (number? place) (list block place)
+        (number? place) (list block place nil)
         (or (dict-get block :again) (!= (compiler-fx-id (dict-get block :fx)) here))
-          (or (compiler-find name (tail lex) here)
-              (list block (compiler-early-slot name block place)))
+          (list block (compiler-early-slot name block place) (tail lex))
         true (compiler-find name (tail lex) here)))))
 
 (defn compiler-fx-id (fx) (dict-get fx :id))
@@ -215,35 +227,45 @@
         ((dict-get fx :caps) (append caps (list (list key src))))
         (length caps)))))
 
-;; Where name lives, seen from cx: (local slot), (cap index), or nil for a global.
+;; Where name lives, seen from cx: (local slot), (cap index), (either place place) — the first
+;; if it's bound, otherwise the second — or nil for a global.
 (defn compiler-resolve (name cx)
-  (let (here (compiler-fx-id (dict-get cx :fx))
-        hit (if (compiler-maybe-local? name cx) (compiler-find name (dict-get cx :lex) here) nil))
+  (if (compiler-maybe-local? name cx)
+    (compiler-resolve-in name (dict-get cx :lex) (dict-get cx :fx))
+    nil))
+
+(defn compiler-resolve-in (name lex fx)
+  (let (here (compiler-fx-id fx) hit (compiler-find name lex here))
     (if (nil? hit)
       nil
-      (let (owner (compiler-fx-id (dict-get (head hit) :fx)))
-        (if (= owner here)
-          (list 'local (second hit))
-          (list 'cap (compiler-capture (dict-get cx :fx) owner (second hit))))))))
+      (let (owner (compiler-fx-id (dict-get (head hit) :fx))
+            place (if (= owner here)
+                    (list 'local (second hit))
+                    (list 'cap (compiler-capture fx owner (second hit))))
+            outer (if (nil? (nth hit 2)) nil (compiler-resolve-in name (nth hit 2) fx)))
+        (if (nil? outer) place (list 'either place outer))))))
 
 ;; Is name bound locally here (so it isn't the global macro or builtin of that name)?
 (defn compiler-local? (name cx)
   (and (compiler-maybe-local? name cx)
        (not (nil? (compiler-find name (dict-get cx :lex) (compiler-fx-id (dict-get cx :fx)))))))
 
-(defn compiler-load (name cx out)
-  (let (r (compiler-resolve name cx))
-    (cond
-      (nil? r) (out (list 'load name))
-      (= (head r) 'local) (out (list 'load-local (second r) name))
-      true (out (list 'load-cap (second r) name)))))
+(defn compiler-load (name cx out) (compiler-access name (compiler-resolve name cx) '(load load-local load-cap) out))
+(defn compiler-store (name cx out) (compiler-access name (compiler-resolve name cx) '(set set-local set-cap) out))
 
-(defn compiler-store (name cx out)
-  (let (r (compiler-resolve name cx))
-    (cond
-      (nil? r) (out (list 'set name))
-      (= (head r) 'local) (out (list 'set-local (second r) name))
-      true (out (list 'set-cap (second r) name)))))
+;; Read or assign name at place, with the instruction of `ops` for a global, a local or a capture.
+(defn compiler-access (name place ops out)
+  (cond
+    (nil? place) (out (list (head ops) name))
+    (= (head place) 'local) (out (list (second ops) (second place) name))
+    (= (head place) 'cap) (out (list (nth ops 2) (second place) name))
+    true
+      (let (outer-l (compiler-label) end-l (compiler-label))
+        (out (list 'jump-if-unbound (second place) outer-l))
+        (compiler-access name (second place) ops out)
+        (out (list 'jump end-l) (list 'label outer-l))
+        (compiler-access name (nth place 2) ops out)
+        (out (list 'label end-l)))))
 
 ;; The slot a `def` of name binds in the current scope: the one it already has there, or a new
 ;; one. A new one is cleared each time its block starts again (`compiler-clears`).
@@ -253,6 +275,12 @@
     (cond
       (number? known) known
       (list? known) (compiler-name-slot name block (head known))
+      ;; a block that looked ahead and doesn't know this name: a macro made the def
+      (and (nil? known) ((dict-get block :ahead)))
+        (let (missed (dict-get (dict-get block :fx) :missed) slot (compiler-declare name block))
+          (missed (cons name (missed)))
+          ((dict-get block :defs) (cons slot ((dict-get block :defs))))
+          slot)
       true
         (let (slot (compiler-declare name block))
           ((dict-get block :defs) (cons slot ((dict-get block :defs))))
@@ -395,7 +423,8 @@
         (cond
           (nil? r) nil
           (= (head r) 'local) (list 'local (second r) x)
-          true (list 'cap (second r) x)))
+          (= (head r) 'cap) (list 'cap (second r) x)
+          true nil))
     (list? x)
       (cond
         (empty? x) (list 'const x)
@@ -421,7 +450,8 @@
   (let (op (compiler-operand x cx))
     (cond
       op (out (list 'move r op))
-      (symbol? x) (out (list 'global r x))
+      (and (symbol? x) (nil? (compiler-resolve x cx))) (out (list 'global r x))
+      (symbol? x) (do (compiler-load x cx out) (out (list 'pop-to r)))
       true
         (let (kind (compiler-head-kind x cx))
           (cond
@@ -541,11 +571,12 @@
 
 ;; Could the head of this call (one compiled with call-at) turn out to be a macro when it runs?
 ;; A global can: it may be defined as one later. A local variable can't, unless a defmacro in this
-;; top-level form binds that name. A function's own name, called inside it, is taken to be itself.
+;; top-level form binds that name, or it's also a global macro's (it means that until it's bound). A function's own name, called inside it, is taken to be itself.
 (defn compiler-maybe-macro? (h cx)
   (cond
     (not (symbol? h)) false
-    (compiler-local? h cx) (dict-has ((dict-get (dict-get cx :fx) :macros)) h)
+    (compiler-local? h cx)
+      (or (dict-has ((dict-get (dict-get cx :fx) :macros)) h) (= (vm-global-kind h) "macro"))
     true (not (compiler-inside? h (dict-get cx :fx)))))
 
 ;; Is this function, or one it's inside, named name?
@@ -566,7 +597,7 @@
     nil
     (do (found (dict-set (found) name true))
         (let (place (compiler-resolve name cx))
-          (if (and place (= (head place) 'cap)) (vars (list name place)) nil)))))
+          (if (and place (!= (head place) 'local)) (vars (list name place)) nil)))))
 
 (defn compiler-late-mentioned (x cx found vars)
   (cond
@@ -889,11 +920,24 @@
 ;; The bytecode for one top-level form, as a (proto …) form. The VM and `compile` both call it,
 ;; so a program that defines its own `compile` doesn't change what the VM does.
 (defn compiler-top (form)
-  (let (fx (compiler-new-fx nil)
-        code (list-builder))
-    (compiler-expr form {:lex (list) :fx fx :declared (dict-get fx :declared) :tmp 0} true code)
-    (list 'proto :name nil :params (list) :source (list form)
-          :slots ((dict-get fx :slots)) :temps ((dict-get fx :temps)) :captures (list) :code (code))))
+  (compiler-again
+    (fn (fx)
+      (let (code (list-builder))
+        (compiler-expr form {:lex (list) :fx fx :declared (dict-get fx :declared) :tmp 0} true code)
+        (list 'proto :name nil :params (list) :source (list form)
+              :slots ((dict-get fx :slots)) :temps ((dict-get fx :temps)) :captures (list) :code (code))))
+    (list) 3))
+
+;; (make fx), with a new outermost function fx; made again, with the names its looks ahead missed
+;; added to them, for as long as they miss any (`tries` times at most: a macro may make up a new
+;; name each time it's expanded).
+(defn compiler-again (make missed tries)
+  (let (fx (compiler-new-fx nil))
+    ((dict-get fx :missed) missed)
+    (let (made (make fx) now ((dict-get fx :missed)))
+      (if (or (= (length now) (length missed)) (= tries 1))
+        made
+        (compiler-again make now (- tries 1))))))
 
 ;; The bytecode for one top-level form.
 (defn compile (form) (compiler-top form))
@@ -902,12 +946,15 @@
 ;; instead of the call it replaces. `names` are the local variables the call mentions; the
 ;; proto's captures are positions in that list. Any of them may hold a macro.
 (defn compiler-late-proto (form names)
-  (let (fx (compiler-new-fx nil) block (compiler-new-block fx (list) (list)))
-    (for-each n names
-      (compiler-declare n block)
-      (compiler-note-macro n {:fx fx}))
-    (compiler-proto nil (list) (list form)
-                    (compiler-enter {:lex (list) :fx fx :declared (dict-get fx :declared) :tmp 0} block))))
+  (compiler-again
+    (fn (fx)
+      (let (block (compiler-new-block fx (list) (list)))
+        (for-each n names
+          (compiler-declare n block)
+          (compiler-note-macro n {:fx fx}))
+        (compiler-proto nil (list) (list form)
+                        (compiler-enter {:lex (list) :fx fx :declared (dict-get fx :declared) :tmp 0} block))))
+    (list) 3))
 
 ;; What the VM calls: at the top level the expansion is a top-level form, whose defs are global.
 (defn compiler-late-compile (form names top)

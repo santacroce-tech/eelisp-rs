@@ -76,19 +76,35 @@ fn loops() {
 }
 
 #[test]
-#[ignore = "not fixed yet"]
 fn a_name_an_outer_scope_binds_too() {
     check(&[
         ("outer let then def", r#"(let (y 1) (let (a 2) (def g (fn () y)) (def y 5) (g)))"#, "5"),
         ("let shadow later", r#"(let (x 10) (let (g (fn () x) a (g) x 20) (list a (g))))"#, "(10 20)"),
+        ("three levels", r#"(let (x 1) (let (x 2) (let (g (fn () x) a (g) x 3) (list a (g)))))"#, "(2 3)"),
+        ("shadow set", r#"(let (x 1) (list (let (g (fn (v) (set! x v)) a (g 10) x 3) (g 20) x) x))"#, "(20 10)"),
+        ("shadow param", r#"(defn f (x) (let (g (fn () x) a (g) x (* x 2)) (list a (g)))) (f 5)"#, "(5 10)"),
+        ("shadow nested fn", r#"(let (x 1) (let (g (fn () (fn () x)) a ((g)) x 2) (list a ((g)))))"#, "(1 2)"),
+        ("shadow in test", r#"(let (x false) (let (g (fn () (if x :yes :no)) a (g) x true) (list a (g))))"#, "(:no :yes)"),
+        ("shadow as argument", r#"(let (x 1) (let (g (fn () (+ x (* x 2))) a (g) x 10) (list a (g))))"#, "(3 30)"),
+        ("shadow called", r#"(let (h (fn () :outer)) (let (g (fn () (h)) a (g) h (fn () :inner)) (list a (g))))"#, "(:outer :inner)"),
+        ("loop shadow", r#"(let (y :outer) (loop (i 0 acc (list)) (if (= i 3) acc (do (def seen y) (def y i) (recur (+ i 1) (append acc (list seen)))))))"#, "(:outer 0 1)"),
+        ("shadow tail", r#"(defn f (n) (let (n n g (fn () n)) (if (= n 0) (g) (f (- n 1))))) (f 5000)"#, "0"),
+        ("own init shadow", r#"(let (f (fn (n) (list :outer n))) (let (f (fn (n) (if (= n 0) :done (f (- n 1))))) (f 2)))"#, ":done"),
+        ("dict value", r#"(let (x 1) (let (g (fn () {:v x}) a (g) x 2) (list a (g))))"#, "({:v 1} {:v 2})"),
+        ("quasi", r#"(let (x 1) (let (g (fn () `(v ,x)) a (g) x 2) (list a (g))))"#, "((v 1) (v 2))"),
     ]);
 }
 
 #[test]
-#[ignore = "not fixed yet"]
 fn macros_and_late_defs() {
     check(&[
         ("def via macro", r#"(def y :global) (defmacro mk (n v) `(def ,n ,v)) (defn f () (def g (fn () y)) (mk y 5) (g)) (f)"#, "5"),
         ("macro vs local def", r#"(defn f () (def g (fn (x) (when x 1))) (defn when (a b) :local) (g true)) (f)"#, ":local"),
+        ("macro name pending", r#"(let (g (fn () (when true 1)) a (g) when (fn (x y) (list x y))) (list a (g)))"#, "(1 (true 1))"),
+        ("macro def nested", r#"(def y :global) (defmacro mk (n v) `(def ,n ,v)) (defn f () (let (g (fn () (fn () y))) (mk y 5) ((g)))) (f)"#, "5"),
+        ("macro def two", r#"(def y :gy) (def z :gz) (defmacro mk2 (a b) `(do (def ,a 1) (def ,b 2))) (defn f () (def g (fn () (list y z))) (mk2 y z) (g)) (f)"#, "(1 2)"),
+        ("macro def shadow", r#"(defmacro mk (n v) `(def ,n ,v)) (let (y :outer) (let (g (fn () y) a (g)) (mk y 5) (list a (g))))"#, "(:outer 5)"),
+        ("late macro either", r#"(defn f (x) (let (g (fn () (m x)) a (g) x 10) (list a (g)))) (defmacro m (e) `(list ,e)) (f 1)"#, "((1) (10))"),
+        ("late macro let recursion", r#"(defn f (n) (let (g (fn (i) (m (= i 0) :done (g (- i 1))))) (g n))) (defmacro m (c a b) `(if ,c ,a ,b)) (f 3)"#, ":done"),
     ]);
 }

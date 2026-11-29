@@ -74,8 +74,9 @@
 //! | `(tail-call-global f r n)` | the same in tail position |
 //! | `(call-at d r n)` | `d` ← `(r r+1 … r+n)`: the function in register `r`, its arguments after it — the stack's order, function first, for any callee |
 //! | `(tail-call-at r n)` | the same in tail position |
-//! | `(late-macro d r L top form (vars…))` | if register `r` holds a macro, expand `form` with it now, run that with the local variables `vars` gives (each `{name slot …}`, or `(name (local i))` or `(name (cap i))`; the first of a name counts), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
+//! | `(late-macro d r L top form (vars…))` | if register `r` holds a macro, expand `form` with it now, run that with the local variables `vars` gives (each `{name slot …}`, or `(name place)`, where `place` is `(local i)`, `(cap i)` or `(either place place)`, the first if it's bound; the first of a name counts), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
 //! | `(jump-if-not x L)` | jump when `x` is false or nil |
+//! | `(jump-if-unbound x L)` | jump when the variable `x`, `(local i)` or `(cap i)`, isn't bound yet |
 //! | `(return-value x)` | return `x` |
 //!
 //! A compiled callee's frame starts at the argument registers `r…`, so its parameters are already
@@ -160,9 +161,24 @@ pub enum Op {
     /// `(late-macro d r L …)`: r, then an index in the proto's `lates`, which has the rest.
     LateMacro(u32, u32),
     JumpIfNot(u32, u32),
+    /// The variable: `2i` for slot `i`, `2i + 1` for capture `i` (see `place_of`).
+    JumpIfUnbound(u32, u32),
     ReturnValue(u32),
     /// The operands of the instruction before it; never run.
     Ext(u32, u32),
+}
+
+/// An instruction is three words: a kind and two operands. A bigger one makes them all bigger,
+/// and every fetch slower.
+const _: () = assert!(std::mem::size_of::<Op>() == 12);
+
+/// `JumpIfUnbound`'s variable, unpacked.
+fn place_of(packed: u32) -> CapSource {
+    if packed & 1 == 0 {
+        CapSource::Local(packed / 2)
+    } else {
+        CapSource::Cap(packed / 2)
+    }
 }
 
 /// A register instruction's destination meaning "push it on the stack".
@@ -240,7 +256,8 @@ struct Late {
     form: Value,
     /// The local variables it mentions, and where they are in this function.
     names: Value,
-    vars: Vec<CapSource>,
+    /// For each: the places it may be, the first that's bound counts (or the last).
+    vars: Vec<Vec<CapSource>>,
     top: bool,
     /// Where the result goes (`STACK`: a tail call), and the instruction after the call.
     dst: u32,
@@ -1139,6 +1156,11 @@ impl Vm {
                         Next::Done(v) => return Ok(v),
                     }
                 }
+                Op::JumpIfUnbound(place, t) => {
+                    if self.unbound(place_of(place), sb) {
+                        pc = t as usize;
+                    }
+                }
                 Op::LateMacro(r, i) => {
                     if let Slot::Val(Value::Macro(_)) = &self.slots[sb + r as usize] {
                         match self.late_macro(r, &proto.lates[i as usize], sb)? {
@@ -1214,6 +1236,22 @@ impl Vm {
         self.call_regs(f, d, r + 1, n, tail_op, sb)
     }
 
+    /// Whether the variable at `place` isn't bound yet.
+    #[inline(never)]
+    fn unbound(&self, place: CapSource, sb: usize) -> bool {
+        match place {
+            CapSource::Local(j) => match &self.slots[sb + j as usize] {
+                Slot::Unbound => true,
+                Slot::Val(_) => false,
+                Slot::Cell(c) => c.borrow().is_none(),
+            },
+            CapSource::Cap(j) => {
+                let up = self.frames.last().and_then(|fr| fr.upvals.as_ref());
+                up.expect("jump-if-unbound in a closure with no captures")[j as usize].borrow().is_none()
+            }
+        }
+    }
+
     /// `late-macro`, when register `r` does hold a macro: the call is expanded and compiled (once
     /// per macro) as a function of no arguments that captures the variables the call mentions,
     /// and that function is called in its place.
@@ -1241,7 +1279,11 @@ impl Vm {
             .captures
             .iter()
             .map(|c| match *c {
-                CapSource::Local(j) => late.vars[j as usize],
+                CapSource::Local(j) => {
+                    let places = &late.vars[j as usize];
+                    let bound = places.iter().find(|p| !self.unbound(**p, sb));
+                    *bound.unwrap_or_else(|| places.last().expect("a variable is somewhere"))
+                }
                 CapSource::Cap(_) => unreachable!("checked when it was compiled"),
             })
             .collect();
@@ -1763,6 +1805,20 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
                 arity(2)?;
                 Op::JumpIfNot(operand_of(&args[0], &mut p, tbase)?, target(args.get(1))?)
             }
+            "jump-if-unbound" => {
+                arity(2)?;
+                let (kind, at) = instr(&args[0])?;
+                let place = match &*kind {
+                    "local" => CapSource::Local(slot(at.first(), p.nslots)?),
+                    "cap" => CapSource::Cap(cap(at.first())?),
+                    other => return Err(bad(format!("a variable is (local i) or (cap i), not ({other} …)"))),
+                };
+                let packed = match place {
+                    CapSource::Local(j) => 2 * j,
+                    CapSource::Cap(j) => 2 * j + 1,
+                };
+                Op::JumpIfUnbound(packed, target(args.get(1))?)
+            }
             "return-value" => {
                 arity(1)?;
                 Op::ReturnValue(operand_of(&args[0], &mut p, tbase)?)
@@ -1841,19 +1897,36 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
                             let name = Value::Symbol(Sym::new(k));
                             // (a name the block will bind later has no slot number yet)
                             if matches!(block.get(k), Some(Value::Number(_))) && !names.contains(&name) {
-                                vars.push(CapSource::Local(slot(block.get(k), p.nslots)?));
+                                vars.push(vec![CapSource::Local(slot(block.get(k), p.nslots)?)]);
                                 names.push(name);
                             }
                         }
                         continue;
                     }
                     let (name, src) = instr(v)?;
-                    let (kind, at) = instr(src.first().unwrap_or(&Value::Null))?;
-                    vars.push(match &*kind {
-                        "local" => CapSource::Local(slot(at.first(), p.nslots)?),
-                        "cap" => CapSource::Cap(cap(at.first())?),
-                        other => return Err(bad(format!("a variable is in (local i) or (cap i), not ({other} …)"))),
-                    });
+                    // (local i), (cap i), or (either place place)
+                    let mut places = Vec::new();
+                    let mut place = src.first().cloned().unwrap_or(Value::Null);
+                    loop {
+                        let (kind, at) = instr(&place)?;
+                        match &*kind {
+                            "local" => places.push(CapSource::Local(slot(at.first(), p.nslots)?)),
+                            "cap" => places.push(CapSource::Cap(cap(at.first())?)),
+                            "either" if at.len() == 2 => {
+                                let (kind, first) = instr(&at[0])?;
+                                places.push(match &*kind {
+                                    "local" => CapSource::Local(slot(first.first(), p.nslots)?),
+                                    "cap" => CapSource::Cap(cap(first.first())?),
+                                    _ => return Err(bad("either's first place must be (local i) or (cap i)")),
+                                });
+                                place = at[1].clone();
+                                continue;
+                            }
+                            other => return Err(bad(format!("a variable is in (local i) or (cap i), not ({other} …)"))),
+                        }
+                        break;
+                    }
+                    vars.push(places);
                     names.push(Value::Symbol(name));
                 }
                 p.lates.push(Late {
