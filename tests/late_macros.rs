@@ -51,6 +51,7 @@ fn a_macro_defined_in_the_same_form() {
 fn the_expansion_uses_the_callers_variables() {
     same("set!", "(defn f (x) (inc! x) (inc! x) x) (defmacro inc! (v) `(set! ,v (+ ,v 1))) (f 1)", "3");
     same("outer variable", "(defn make (n) (fn () (inc! n) n)) (def g (make 5)) (defmacro inc! (v) `(set! ,v (+ ,v 1))) (list (g) (g))", "(6 7)");
+    same("a variable the call doesn't mention", "(defn f (it) (m)) (defmacro m () 'it) (f 5)", "5");
     same("closure it makes", "(defn f (x) (later (* x 2))) (defmacro later (e) `(fn () ,e)) (map (fn (g) (g)) (list (f 1) (f 2)))", "(2 4)");
     same("a loop's variable", "(defn f () (loop (i 0 acc (list)) (if (= i 3) acc (recur (+ i 1) (append acc (list (twice i))))))) (defmacro twice (x) `(* 2 ,x)) (f)", "(0 2 4)");
 }
@@ -81,6 +82,7 @@ fn macros_in_expansions_and_macros_that_change() {
     same("nested", "(defn f (x) (a x)) (defmacro a (x) `(b ,x)) (defmacro b (x) `(list ,x)) (f 1)", "(1)");
     same("redefined", "(defn f (x) (m x)) (defmacro m (x) `(list :old ,x)) (def r (f 1)) (defmacro m (x) `(list :new ,x)) (list r (f 1))", "((:old 1) (:new 1))");
     same("a function, then a macro", "(defn f (x) (m x)) (defn m (x) (list :fn x)) (def r (f 1)) (defmacro m (x) `(list :macro ,x)) (list r (f 1))", "((:fn 1) (:macro 1))");
+    same("a local macro from an inner function", "(let (k 3) (defmacro m (x) `(+ ,x k)) ((fn (y) (m y)) 4))", "7");
     same("a local macro that expands to itself", "(let (k 3) (defmacro m (n x) (if (= n 0) x `(m ,(- n 1) (+ 1 ,x)))) (m 3 k))", "6");
     same("a def at the top level", "(do (defmacro mk (n v) `(def ,n ,v)) (mk zed 9)) zed", "9");
     same("an error expanding", "(defn f () (m)) (defmacro m () (error \"bad expansion\")) (try (f) (catch e (dict-get e :message)))", "bad expansion");

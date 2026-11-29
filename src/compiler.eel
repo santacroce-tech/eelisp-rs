@@ -484,19 +484,36 @@
     (= (dict-get fx :name) name) true
     true (compiler-inside? name (dict-get fx :parent))))
 
-;; The local variables x mentions, each once, as (name place) — added to found, a dict box, and
-;; to vars, a list-builder.
-(defn compiler-late-vars (x cx found vars)
+;; The local variables a late macro's expansion can use, as (name place), go to vars (a
+;; list-builder), each once (found is a box of the names seen). An expansion may use a variable
+;; the call doesn't mention, so that's every variable of this function in view: they're shared
+;; with it only if it turns out to be a macro. A variable of an outer function has to be captured
+;; when this function is made, whether or not the head is ever a macro, so of those only the ones
+;; x mentions are taken — or, if the head is a local macro, all of them.
+(defn compiler-late-add (name cx found vars)
+  (if (dict-has (found) name)
+    nil
+    (do (found (dict-set (found) name true))
+        (let (place (compiler-resolve name cx))
+          (if place (vars (list name place)) nil)))))
+
+(defn compiler-late-mentioned (x cx found vars)
   (cond
-    (symbol? x)
-      (if (and (compiler-maybe-local? x cx) (not (dict-has (found) x)))
-        (let (place (compiler-resolve x cx))
-          (found (dict-set (found) x true))
-          (if place (vars (list x place)) nil))
-        nil)
-    (list? x) (for-each y x (compiler-late-vars y cx found vars))
-    (dict? x) (for-each k (dict-keys x) (compiler-late-vars (dict-get x k) cx found vars))
+    (symbol? x) (if (compiler-maybe-local? x cx) (compiler-late-add x cx found vars) nil)
+    (list? x) (for-each y x (compiler-late-mentioned y cx found vars))
+    (dict? x) (for-each k (dict-keys x) (compiler-late-mentioned (dict-get x k) cx found vars))
     true nil))
+
+(defn compiler-late-vars (x cx vars)
+  (let (here (compiler-fx-id (dict-get cx :fx))
+        all (compiler-local? (head x) cx)
+        found (compiler-box {})
+        outer false)
+    (for-each block (dict-get cx :lex)
+      (if (or all (= (compiler-fx-id (dict-get block :fx)) here))
+        (for-each k (dict-keys ((dict-get block :names))) (compiler-late-add (symbol k) cx found vars))
+        (set! outer true)))
+    (if outer (compiler-late-mentioned x cx found vars) nil)))
 
 ;; The check between a call's head, in temporary d, and its arguments: if the head is a macro,
 ;; the call is expanded then, its value goes to r (or is returned, if r is push), and the
@@ -504,7 +521,7 @@
 (defn compiler-late (x cx d r out)
   (if (compiler-maybe-macro? (head x) cx)
     (let (after-l (compiler-label) vars (list-builder))
-      (compiler-late-vars x cx (compiler-box {}) vars)
+      (compiler-late-vars x cx vars)
       (out (list 'late-macro r (compiler-tmp d) after-l (empty? (dict-get cx :lex)) x (vars)))
       after-l)
     nil))
