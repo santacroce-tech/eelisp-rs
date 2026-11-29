@@ -372,7 +372,7 @@
       (not (symbol? h)) (compiler-call-at x cx tailp out)
       (dict-has compiler-specials h) (compiler-special h x cx tailp out)
       ;; what a global name means here — unless a local variable has that name
-      true (compiler-global-call x cx tailp (if (compiler-local? h cx) nil (compiler-known-kind x cx)) out))))
+      true (compiler-global-call x cx tailp (if (compiler-local? h cx) nil (vm-global-kind h)) out))))
 
 ;; A call whose head is a name that isn't special, given what that name means (`kind`).
 (defn compiler-global-call (x cx tailp kind out)
@@ -447,21 +447,12 @@
     (dict? x) nil
     true (list 'const x)))
 
-;; What a global head means, as vm-global-kind says; but nil, like a name that isn't known, if
-;; an argument could run code or fail: then the head must be read and checked before them.
-(defn compiler-known-kind (x cx)
-  (let (kind (vm-global-kind (head x)))
-    (if (and (or (= kind "function") (= kind "builtin")) (some? (fn (a) (compiler-effects? a cx)) (tail x)))
-      nil
-      kind)))
-
 ;; What a call's head means, if it is a global name: the kind vm-global-kind gives, or nil.
 (defn compiler-head-kind (x cx)
   (if (and (list? x) (not (empty? x)) (symbol? (head x))
            (not (dict-has compiler-specials (head x))) (not (compiler-local? (head x) cx)))
-    (compiler-known-kind x cx)
+    (vm-global-kind (head x))
     nil))
-
 
 ;; Code leaving x's value in temporary d.
 (defn compiler-to-reg (x cx d out) (compiler-to-dest x cx d (compiler-tmp d) out))
