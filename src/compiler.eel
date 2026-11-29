@@ -41,6 +41,17 @@
 (defn compiler-param-names (params)
   (filter (fn (p) (and (symbol? p) (!= (->string p) "."))) params))
 
+;; Can params be a parameter list? Symbols, and after a `.` one symbol more (what follows that is
+;; ignored). A form with any other is left to the interpreter: it's an error when it runs, if it
+;; does, not when the code around it is compiled.
+(defn compiler-params? (params)
+  (cond
+    (not (list? params)) false
+    (empty? params) true
+    (not (symbol? (head params))) false
+    (= (head params) '.) (and (> (length params) 1) (symbol? (second params)))
+    true (compiler-params? (tail params))))
+
 ;; Leave the form to the interpreter.
 (defn compiler-interp (x out)
   (set! compiler-fallbacks (+ compiler-fallbacks 1))
@@ -473,6 +484,7 @@
 (defn compiler-into-special? (x) (and (symbol? (head x)) (dict-has compiler-into-specials (head x))))
 
 (defn compiler-special-into (x cx d r out)
+  (compiler-use-tmp cx d)
   (let (h (head x) n (length x))
     (cond
       (= h 'if)
@@ -701,14 +713,20 @@
       (= h 'def) (compiler-def x cx out)
       (or (= h 'defn) (= h 'defun)) (compiler-defn x cx out)
       (or (= h 'fn) (= h 'lambda))
-        (if (and (> n 1) (list? (nth x 1)))
+        (if (and (> n 1) (compiler-params? (nth x 1)))
           (out (list 'closure (compiler-proto nil (nth x 1) (drop 2 x) cx)))
           (compiler-interp x out))
       (= h 'set!)
-        (if (and (> n 2) (symbol? (nth x 1)))
-          (do (compiler-expr (nth x 2) cx false out)
-              (compiler-store (nth x 1) cx out))
-          (compiler-interp x out))
+        (cond
+          (< n 3) (compiler-interp x out)
+          (symbol? (nth x 1))
+            (do (compiler-expr (nth x 2) cx false out)
+                (compiler-store (nth x 1) cx out))
+          ;; the value is computed first, here, where its variables are; the error is the
+          ;; interpreter's
+          true (do (compiler-expr (nth x 2) cx false out)
+                   (out (list 'pop))
+                   (compiler-interp (list 'set! (nth x 1) nil) out)))
       (= h 'let) (if (< n 2) (compiler-interp x out) (compiler-let x cx tailp out))
       (= h 'cond) (compiler-cond (tail x) cx tailp (compiler-label) out)
       (= h 'and) (if (= n 1) (out (list 'const true)) (compiler-andor (tail x) cx tailp 'jump-if-false-or-pop (compiler-label) out))
@@ -752,14 +770,15 @@
       (compiler-define (nth x 1) cx (compiler-fn-form? (nth x 2))
                        (fn () (compiler-expr (nth x 2) cx false out)) out)
     ;; (def (name params…) body…)
-    (and (list? (nth x 1)) (not (empty? (nth x 1))) (symbol? (head (nth x 1))))
+    (and (list? (nth x 1)) (not (empty? (nth x 1))) (symbol? (head (nth x 1)))
+         (compiler-params? (tail (nth x 1))))
       (let (name (head (nth x 1)))
         (compiler-define name cx true
                          (fn () (out (list 'closure (compiler-proto name (tail (nth x 1)) (drop 2 x) cx)))) out))
     true (compiler-interp x out)))
 
 (defn compiler-defn (x cx out)
-  (if (and (>= (length x) 3) (symbol? (nth x 1)) (list? (nth x 2)))
+  (if (and (>= (length x) 3) (symbol? (nth x 1)) (compiler-params? (nth x 2)))
     (compiler-define (nth x 1) cx true
                      (fn () (out (list 'closure (compiler-proto (nth x 1) (nth x 2) (drop 3 x) cx)))) out)
     (compiler-interp x out)))
@@ -906,7 +925,7 @@
 ;; (defmacro name (params) body…): the expander is compiled like a function body; it runs, at
 ;; compile time, on the unevaluated argument forms.
 (defn compiler-defmacro (x cx out)
-  (if (and (>= (length x) 3) (symbol? (nth x 1)) (list? (nth x 2)))
+  (if (and (>= (length x) 3) (symbol? (nth x 1)) (compiler-params? (nth x 2)))
     (compiler-define (nth x 1) cx true
                      (fn ()
                        (compiler-note-macro (nth x 1) cx)
