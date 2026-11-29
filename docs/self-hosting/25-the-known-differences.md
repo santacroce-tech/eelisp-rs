@@ -1,8 +1,8 @@
 # 25. The known differences
 
 *Branch: `exp/register-vm`. Tags: `register-vm-13` (before), `register-vm-14` (late macros),
-`register-vm-15` (names used before they're bound). Tests: `tests/late_macros.rs`,
-`tests/late_defs.rs`.*
+`register-vm-15` (names used before they're bound), `register-vm-16` (malformed forms). Tests:
+`tests/late_macros.rs`, `tests/late_defs.rs`, `tests/malformed.rs`.*
 
 Compiled code had five known differences from the interpreter, listed in
 [the roadmap](../plans/roadmap.md). Before compiled mode can be the default, each one has to be
@@ -244,3 +244,71 @@ engines:
 Another difference turned up that has nothing to do with this one. When a function has two
 parameters with the same name, as in `(fn (a a) …)`, the interpreter uses the first and compiled
 code the second. It's now the sixth on the roadmap's list, to be decided like the others.
+
+## Malformed forms
+
+*Tag: `register-vm-16`. Tests: `tests/malformed.rs`, and one in `tests/lang.rs`.*
+
+The compiler leaves a malformed form such as `(def x)` to the interpreter, so that the error is the
+interpreter's own (chapter 3). The roadmap's fifth difference was that such a form doesn't see
+local variables. In a function where `v` is a parameter, `(set! 5 v)` said "Undefined symbol: v"
+instead of "set! expects a symbol".
+
+This time the programs were generated: malformed and unusual versions of every special form, each
+put in many places. There were 119 forms in 7 places at first. The test has 136 in 23: at the top
+level, as an argument, in a closure, as a test, in a branch that never runs, inside `try`, and so
+on. A `recur` is left out of the place that's a loop, where it would restart the loop for ever, as
+the first run of the test did.
+
+### The reference crashed
+
+| **648 of 3,128 programs differed or panicked** | programs |
+|---|---|
+| the interpreter panicked | 286 |
+| a bad parameter list stopped the whole top-level form from compiling | 276 |
+| `set!` of something that isn't a name, with a local in its value | 63 |
+| valid or malformed code that didn't assemble: "register 1 is out of range" | 22 |
+| a call whose head is an expression that gives a macro | 1 |
+
+The interpreter is what compiled code is checked against, and ten of the forms made it panic:
+`(if)`, `(if v)`, `(set!)`, `(set! v)`, `(let)`, `(loop)`, `(for-each)`, `(for-each i)`,
+`(let ((a)) v)` and `(let (()) v)`. Each read past the end of the form. That isn't an EELisp error:
+`try` can't catch it, nothing in the engine does, and typing `(if 1)` ended the REPL. It's the
+default engine, so this was every user's bug, not compiled mode's. A differential test also can't
+see it when both engines do the same. For eight of the ten, compiled code passed the form to the
+interpreter and panicked with it, and the first comparison counted those as equal wherever the
+two printed the same thing. The test now fails on any panic, even when the engines agree.
+
+The first eight are now syntax errors, found before any part of the form is evaluated. A `let`
+binding without a name and a value binds nothing, as the flat form `(let (a) …)` and compiled code
+already did. This is a commit of its own, and it also applies cleanly to `main` (tried in a
+separate worktree, where `tests/lang.rs` passes). The interpreter is as fast as before: 215.2 ms
+before and 212.7 ms after for a `fib` and a loop, the best of 12 runs each, taking turns.
+
+### The compiler's share
+
+- **Bad parameter lists**, such as `(fn (5) v)` and `(fn (a .) v)`, were refused by the assembler,
+  so nothing in the same top-level form ran, even when that function was in a branch never taken.
+  They're now left to the interpreter, and are an error only if they run.
+- **`set!` of something that isn't a name.** The interpreter computes the value and then reports
+  the error. Compiled code now does the same: it computes the value itself, where its variables
+  are, drops it, and leaves the interpreter only `(set! 5 nil)`, which has no variables to look up.
+- **Valid code that didn't assemble.** `(if (and) 1 2)` and `(if (or) 1 2)` are legal, since an
+  empty `and` is true and an empty `or` is false. The value went to a temporary that nothing had
+  reserved, unless something else in the function had. Generating malformed code found a bug in
+  compiling valid code.
+
+Of the 648, one is left, and it isn't malformed: `((defmacro m (a)) v)`, a call whose head is an
+expression that gives a macro. The late-macro check covers only heads that are names. Checking
+the others would add to every call like `((dict-get d :f) x)`, so it's listed with the late macros,
+and the test leaves out that one form in that one place.
+
+Compiling the snippets takes 14.64 ms before and 14.75 after, and loading 35.49 and 35.60 (the
+best of 15 runs each, taking turns). The image grew from 219,230 to 222,087 bytes, and the VM
+didn't change.
+
+### Found, and not fixed here
+
+Builtins have the same bug. Of 98 in `src/builtins.rs` called with no arguments, 53 panic, among
+them `(head)`, `(not)`, `(nth)` and `(map)`. It has nothing to do with the compiler and is the
+default engine's bug too, so it should be fixed on its own.

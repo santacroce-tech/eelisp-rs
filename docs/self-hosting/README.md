@@ -30,10 +30,11 @@ become a book.
 | 22 | [Compiling into one list](22-compiling-into-one-list.md) | Every compiling function adds to one list instead of returning one for its caller to copy; the same code comes out, 14% faster; loading compiled code half what it cost in chapter 15 |
 | 23 | [Word-sized values](23-word-sized-values.md) | A NaN-boxing prototype, generic over its value type: 1.4× where values are copied, 0.88× on pure arithmetic, so it's set aside; and the same machine with today's values runs twice as fast as the real one |
 | 24 | [What the machine pays](24-what-the-machine-pays.md) | Redefinable arithmetic bounded at 1–6%; a profile by source line inside the dispatch loop; `recur` and local operands made cheaper inside their instructions: calls and loops 1.14–1.15×; then `jump-if-not` reading its test in place and overwrites without needless drops, and the gap to a minimal machine down from 2× to 1.4–1.7× |
-| 25 | [The known differences](25-the-known-differences.md) | Where compiled code still differs from the interpreter, one at a time. Macros that come late: nine programs, all different, one of them running arguments its macro should skip; a check at the call fixes seven, in three attempts. Names used before they're bound: a function in a `let` couldn't call itself, and 20 programs of 32 were silently wrong; blocks that look ahead, in five attempts, one reverted; what it costs and what's left |
+| 25 | [The known differences](25-the-known-differences.md) | Where compiled code still differs from the interpreter, one at a time. Macros that come late: nine programs, all different, one of them running arguments its macro should skip; a check at the call fixes seven, in three attempts. Names used before they're bound: a function in a `let` couldn't call itself, and 20 programs of 32 were silently wrong; blocks that look ahead, in five attempts, one reverted. Malformed forms: 3,128 generated programs, 648 of them different or panicking, 286 panics in the interpreter itself; what each costs and what's left |
 
 The plan these chapters follow is [docs/plans/roadmap.md](../plans/roadmap.md). The code is in
 `src/vm.rs`, `src/compiler.eel`, `src/reader.eel` and `src/boot.rs`; the tests that back every
 claim made here are `tests/vm.rs`, `tests/compiler.rs`, `tests/reader.rs`, `tests/registers.rs`,
-`tests/late_macros.rs`, `tests/late_defs.rs` and `tests/bootstrap.rs`; the numbers come from
+`tests/late_macros.rs`, `tests/late_defs.rs`,
+`tests/malformed.rs` and `tests/bootstrap.rs`; the numbers come from
 `examples/bench.rs`.

@@ -193,8 +193,8 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    it. The call checks its head before computing its arguments, and expands it then if it's a
    macro. Still different, when the macro comes late: a `def` in its expansion inside a function
    isn't seen by the code after it; its expansion can't use an outer function's variable the call
-   doesn't mention (in both, a global of the same name would be used); and a function's own name,
-   inside it, isn't checked.
+   doesn't mention (in both, a global of the same name would be used); a function's own name,
+   inside it, isn't checked; and neither is a head that's an expression, `((if a m1 m2) x)`.
 3. A macro is expanded once, when its caller is compiled (or, if it came late, when the call first
    meets it), not every time the caller runs. So a macro redefined since isn't seen by callers
    compiled before, with no error. Likewise a function or builtin redefined as a macro: callers
@@ -205,8 +205,10 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    ahead didn't find is compiled again, so its macros expand twice; a late macro's `def` isn't seen
    (as in 2); a variable named like a command that takes a table name as written (`query`…), called
    before it's bound, has that name evaluated.
-5. A malformed form left to the interpreter (`(set! (f) 1)`…) doesn't see local variables, so its
-   error may read "undefined symbol" instead of the syntax error.
+5. **Fixed** (chapter 25, `tests/malformed.rs`): malformed forms give the same error in both
+   engines. Ten of them made the interpreter panic; eight are now syntax errors, and the other two
+   (`let` bindings with no name or value) bind nothing. Not compiled mode's, and still to
+   fix on its own: 53 of 98 builtins panic when called with no arguments, such as `(head)`.
 6. Two parameters with the same name, `(fn (a a) …)`: the interpreter uses the first, compiled code
    the second. Found while working on 4; not decided yet.
 

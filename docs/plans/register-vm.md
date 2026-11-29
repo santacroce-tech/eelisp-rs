@@ -122,7 +122,7 @@ Each step is a commit (or several) on this branch, measured with `scripts/ab.sh`
   it, Clojure and Emacs Lisp don't), EELisp doesn't need it, and reading is already 2.2× faster
   than at chapter 15. Open: making compiled mode the default (the known differences, merging; late macros and
   names used before they're bound are mostly done, chapter 25: compiling 6% and then 13% slower,
-  running code unchanged).
+  running code unchanged; malformed forms are done, at no measurable cost).
   Step 4 waits until stack code is rare.
 
 ## What has to stay true

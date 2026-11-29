@@ -1,6 +1,6 @@
 # Where we are: a handoff for the next session
 
-*Written 2026-11-13, updated 2026-11-29, on branch `exp/register-vm` (tag `register-vm-15`). Read this first, then the files it points to. It
+*Written 2026-11-13, updated 2026-11-29, on branch `exp/register-vm` (tag `register-vm-16`). Read this first, then the files it points to. It
 says what was built, what was decided, how we work, and what's next.*
 
 ## The project in one paragraph
@@ -31,7 +31,7 @@ book"). Style: plain, concrete, numbers in tables, honest about what didn't work
 | 21–22 | compiling and reading again; the compiler builds code in one list |
 | 23 | word-sized values (NaN-boxing) prototyped, set aside |
 | 24 | what the machine pays: line-level profiling of the dispatch loop |
-| 25 | the known differences from the interpreter: late macros, then names used before they're bound (`let` recursion); #5, #1, #3 and #6 to come |
+| 25 | the known differences from the interpreter: late macros, then names used before they're bound (`let` recursion), then malformed forms; #1, #3 and #6 to come |
 
 **Reading it as one page:** `python3 scripts/build-book.py` builds every chapter into
 `target/book/book.html` (chapter list, Lisp highlighting, links between chapters kept inside the
@@ -49,7 +49,7 @@ main (4d1ca29, merged into exp/register-vm)
  └ feat/bytecode-vm   closed PR #34 (chapters 1–13)
     └ exp/vm-redesign     tag vm-redesign-final (chapter 14)
        └ exp/compiled-default  tags compiled-default-1/2 (chapter 15)
-          └ exp/register-vm    PR #38, tags register-vm-base … register-vm-15 (chapters 16–25)
+          └ exp/register-vm    PR #38, tags register-vm-base … register-vm-16 (chapters 16–25)
 ```
 
 **The user decides about merging.** Their words: keep the branches "as a reference until we
@@ -76,10 +76,10 @@ cancelled; they don't matter.
 ## Verification (run before committing engine changes)
 
 ```sh
-cargo test --release                                  # 24 suites "test result: ok"
-EELISP_COMPILED=1 cargo test --release                # 24, compiled mode
-cargo test --release --no-default-features            # 23
-EELISP_COMPILED=1 cargo test --release --no-default-features   # 23
+cargo test --release                                  # 25 suites "test result: ok"
+EELISP_COMPILED=1 cargo test --release                # 25, compiled mode
+cargo test --release --no-default-features            # 24
+EELISP_COMPILED=1 cargo test --release --no-default-features   # 24
 cargo clippy --all-targets --release -- -D warnings   # and with: cargo +1.99.1 clippy …
 cargo build --no-default-features --target wasm32-unknown-unknown --lib --release
 ```
@@ -95,7 +95,7 @@ generations (2 and 3 must be identical) and cross-checks against the interpreter
 `boot/compiler.image` with the source. The referees: `tests/compiler.rs` (517 snippets against the
 interpreter, four setups), `tests/reader.rs` (the EELisp reader against the Rust one on hostile
 input), `tests/bootstrap.rs`, `tests/registers.rs`, `tests/late_macros.rs`,
-`tests/late_defs.rs`.
+`tests/late_defs.rs`, `tests/malformed.rs`.
 
 ## Measuring
 
@@ -158,10 +158,16 @@ it (chapter 24).
 1. **Finish step 4: compiled mode as the default.** The known differences from the
    interpreter (now six) are in `docs/plans/roadmap.md` (Status, "Known differences"): fix each with a test
    or accept it, with its own commit and its own section in chapter 25. Late macros (#2)
-   and names used before they're bound (#4) are fixed except for rare cases, listed there. **Next:
-   the errors of malformed forms (#5)**, then #1, #3 and #6 (repeated parameter names). Run small
-   programs in both engines first: #2 and #4 were both much wider than the roadmap said. #3 now includes redefining a function or a macro as a
-   macro. Then the user decides on compiled-by-default and on merging PR #38.
+   and names used before they're bound (#4) are fixed except for rare cases, listed there.
+   Malformed forms (#5) are fixed. **Next: calling something that isn't a function (#1)**, measured
+   before deciding, then #3 and #6 (repeated parameter names), which are the user's decisions. Run
+   many small programs in both engines first, generated if possible, and count a panic as a
+   failure even when both engines do it: #2, #4 and #5 were all wider than the roadmap said. #3
+   now includes redefining a function or a macro as a macro. Then the user decides on compiled-by-default and on merging PR #38.
+   **Also found, and the default engine's bug, so on `main` too:** 53 of 98 builtins panic when
+   called with no arguments (`(head)`, `(not)`…), which `try` can't catch. Not fixed; it needs the
+   user's OK, as its own change. The same bug in the special forms is fixed in 0723089, which also
+   applies cleanly to `main`.
 2. **Retire the stack instructions** (step 4 of `register-vm.md`) once compiled code rarely uses
    them (`recur`, `loop`, `try`, closures, quasiquote would need register forms first).
 3. **Step 5: move libraries up into EELisp**: the prelude first, then agenda and sheet logic.
