@@ -636,16 +636,29 @@
               (compiler-late-outer (symbol k) cx found vars))))
       true (compiler-late-mentioned x cx (compiler-box {}) vars))))
 
-;; The check between a call's head, in temporary d, and its arguments: if the head is a macro,
-;; the call is expanded then, its value goes to r (or is returned, if r is push), and the
-;; arguments and the call are skipped. Returns the label to put after the call, or nil.
+;; Could computing this argument run code, or fail? (A constant, a function or a local variable
+;; can't.)
+(defn compiler-effects? (x cx)
+  (cond
+    (symbol? x) (not (compiler-local? x cx))
+    (list? x) (not (or (empty? x) (= (head x) 'quote) (compiler-fn-form? x)))
+    true (dict? x)))
+
+;; The check between a call's head, in temporary d, and its arguments. If the head can't be
+;; called, that's the error, and the arguments don't run. If it's a macro, the call is expanded
+;; then, its value goes to r (or is returned, if r is push), and the arguments and the call are
+;; skipped: that needs the label returned, after the call. With no macro possible and no argument
+;; that could do anything, there's nothing to check before the call itself does: nil.
 (defn compiler-late (x cx d r out)
-  (if (compiler-maybe-macro? (head x) cx)
-    (let (after-l (compiler-label) vars (list-builder))
-      (compiler-late-vars x cx vars)
-      (out (list 'late-macro r (compiler-tmp d) after-l (empty? (dict-get cx :lex)) x (vars)))
-      after-l)
-    nil))
+  (cond
+    (compiler-maybe-macro? (head x) cx)
+      (let (after-l (compiler-label) vars (list-builder))
+        (compiler-late-vars x cx vars)
+        (out (list 'late-macro r (compiler-tmp d) after-l (empty? (dict-get cx :lex)) x (vars)))
+        after-l)
+    (some? (fn (a) (compiler-effects? a cx)) (tail x))
+      (do (out (list 'check-call (compiler-tmp d))) nil)
+    true nil))
 
 ;; The function into temporary d, then its arguments after it, then call-at into r: the
 ;; function is read first, as stack code reads it, so a name that isn't defined fails before any

@@ -74,7 +74,8 @@
 //! | `(tail-call-global f r n)` | the same in tail position |
 //! | `(call-at d r n)` | `d` ← `(r r+1 … r+n)`: the function in register `r`, its arguments after it — the stack's order, function first, for any callee |
 //! | `(tail-call-at r n)` | the same in tail position |
-//! | `(late-macro d r L top form (vars…))` | if register `r` holds a macro, expand `form` with it now, run that with the local variables `vars` gives (each `{name slot …}`, or `(name place)`, where `place` is `(local i)`, `(cap i)` or `(either place place)`, the first if it's bound; the first of a name counts), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
+//! | `(check-call r)` | an error unless register `r` holds something that can be called: the check a call makes, before its arguments are computed |
+//! | `(late-macro d r L top form (vars…))` | `check-call`, except that if register `r` holds a macro, expand `form` with it now, run that with the local variables `vars` gives (each `{name slot …}`, or `(name place)`, where `place` is `(local i)`, `(cap i)` or `(either place place)`, the first if it's bound; the first of a name counts), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
 //! | `(jump-if-not x L)` | jump when `x` is false or nil |
 //! | `(jump-if-unbound x L)` | jump when the variable `x`, `(local i)` or `(cap i)`, isn't bound yet |
 //! | `(return-value x)` | return `x` |
@@ -159,6 +160,7 @@ pub enum Op {
     /// `(tail-call-at r n)`: r; then `Ext(n, 0)`, then a `Return`, as `TailCallGlobal`.
     TailCallAt(u32),
     /// `(late-macro d r L …)`: r, then an index in the proto's `lates`, which has the rest.
+    /// `(check-call r)` is the same with `NO_LATE` for an index.
     LateMacro(u32, u32),
     JumpIfNot(u32, u32),
     /// The variable: `2i` for slot `i`, `2i + 1` for capture `i` (see `place_of`).
@@ -180,6 +182,9 @@ fn place_of(packed: u32) -> CapSource {
         CapSource::Cap(packed / 2)
     }
 }
+
+/// `LateMacro`'s index when there is nothing to expand, only the check.
+const NO_LATE: u32 = u32::MAX;
 
 /// A register instruction's destination meaning "push it on the stack".
 pub const STACK: u32 = u32::MAX;
@@ -439,6 +444,14 @@ fn close_macro(proto: &Rc<Proto>, env: &Env, upvals: Option<Rc<[Cell]>>) -> Valu
         code: Some(proto.clone()),
         upvals,
     }))
+}
+
+/// A macro where only a function will do.
+fn late_error(m: &Macro) -> LispError {
+    LispError::Runtime(format!(
+        "macro {} reached at run time: compiled code must expand macros when it is compiled",
+        m.name.as_deref().unwrap_or("(anonymous)")
+    ))
 }
 
 /// Call a compiled function with evaluated arguments. `f.code` must be set.
@@ -1162,9 +1175,10 @@ impl Vm {
                     }
                 }
                 Op::LateMacro(r, i) => {
-                    if let Slot::Val(Value::Macro(_)) = &self.slots[sb + r as usize] {
-                        match self.late_macro(r, &proto.lates[i as usize], sb)? {
-                            Next::Stay => pc = proto.lates[i as usize].after as usize,
+                    if !matches!(&self.slots[sb + r as usize], Slot::Val(Value::Function(_) | Value::Builtin(_))) {
+                        let late = self.check_call(r, i, &proto, sb)?;
+                        match self.late_macro(r, late, sb)? {
+                            Next::Stay => pc = late.after as usize,
                             Next::Switch => continue 'frame,
                             Next::Done(v) => return Ok(v),
                         }
@@ -1249,6 +1263,19 @@ impl Vm {
                 let up = self.frames.last().and_then(|fr| fr.upvals.as_ref());
                 up.expect("jump-if-unbound in a closure with no captures")[j as usize].borrow().is_none()
             }
+        }
+    }
+
+    /// `late-macro` and `check-call`, when register `r` holds neither a function nor a builtin: the
+    /// call's error, or what to expand.
+    #[cold]
+    #[inline(never)]
+    fn check_call<'p>(&self, r: u32, i: u32, proto: &'p Proto, sb: usize) -> Result<&'p Late, LispError> {
+        match &self.slots[sb + r as usize] {
+            Slot::Val(Value::Macro(m)) if i == NO_LATE => Err(late_error(m)),
+            Slot::Val(Value::Macro(_)) => Ok(&proto.lates[i as usize]),
+            Slot::Val(v) => Err(LispError::TypeMismatch { expected: "function".into(), got: type_name(v) }),
+            _ => panic!("register {r} read before it was written (malformed bytecode)"),
         }
     }
 
@@ -1433,10 +1460,7 @@ impl Vm {
                     Ok(self.stay(v, dst))
                 }
             }
-            Value::Macro(m) => Err(LispError::Runtime(format!(
-                "macro {} reached at run time: compiled code must expand macros when it is compiled",
-                m.name.as_deref().unwrap_or("(anonymous)")
-            ))),
+            Value::Macro(m) => Err(late_error(m)),
             other => Err(LispError::TypeMismatch { expected: "function".into(), got: type_name(other) }),
         }
     }
@@ -1877,6 +1901,10 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
                     p.code.push(Op::CallAt(d, r));
                     Op::Ext(n, 0)
                 }
+            }
+            "check-call" => {
+                arity(1)?;
+                Op::LateMacro(reg_of(&args[0], p.nslots, tbase)?, NO_LATE)
             }
             "late-macro" => {
                 arity(6)?;
