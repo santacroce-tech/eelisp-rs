@@ -1,0 +1,1 @@
+(defn f () (+ nosuch1 nosuch2)) (println (try (f) (catch e (dict-get e :message))))

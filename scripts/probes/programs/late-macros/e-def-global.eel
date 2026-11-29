@@ -1,0 +1,4 @@
+(def y :global)
+(defn f () (mk y 5) y)
+(defmacro mk (n v) `(def ,n ,v))
+(println (f))

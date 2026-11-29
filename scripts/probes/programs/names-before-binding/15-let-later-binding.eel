@@ -1,0 +1,1 @@
+(def b :global) (println (let (g (fn () b) b 2) (list (g) b)))

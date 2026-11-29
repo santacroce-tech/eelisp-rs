@@ -1,0 +1,1 @@
+(defn f (n) (defn ev? (n) (if (= n 0) true (od? (- n 1)))) (defn od? (n) (if (= n 0) false (ev? (- n 1)))) (ev? n)) (println (try (f 10) (catch e (dict-get e :message))))

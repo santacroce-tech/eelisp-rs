@@ -1,0 +1,1 @@
+(println (let (x 1) (let (g (fn () {:v x}) a (g) x 2) (list a (g)))))

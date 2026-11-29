@@ -1,0 +1,1 @@
+(def n 0) (defn f () (+ nosuch (set! n 1))) (println (list (try (f) (catch e (dict-get e :message))) n))

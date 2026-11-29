@@ -1,0 +1,1 @@
+(def y :global) (def out (list)) (for-each i (list 1 2) (def g (fn () y)) (set! out (append out (list (g)))) (def y i) (set! out (append out (list (g))))) (println out)

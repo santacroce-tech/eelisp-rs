@@ -1,0 +1,1 @@
+(println (let (g (fn () y)) (eval (quote (def y 7))) (g)))

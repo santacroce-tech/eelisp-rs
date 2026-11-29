@@ -1,0 +1,1 @@
+(def x 1) (def y 2) (defn set-y () (set! y 20) 1) (defn f () (+ y (set-y))) (println (f))

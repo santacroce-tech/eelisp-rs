@@ -1,0 +1,1 @@
+(defn h () :global) (defn f () (def g (fn () (h))) (defn h () :local) (g)) (println (f))

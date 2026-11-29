@@ -1,0 +1,1 @@
+(def y :global) (println (let (g (fn () y)) (def y 5) (g)))

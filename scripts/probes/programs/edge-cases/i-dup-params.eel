@@ -1,0 +1,1 @@
+(println ((fn (a a) (list a a)) 1 2))

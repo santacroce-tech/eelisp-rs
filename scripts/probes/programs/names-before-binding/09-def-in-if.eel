@@ -1,0 +1,1 @@
+(def y :global) (defn f (c) (def g (fn () y)) (if c (def y 5) nil) (g)) (println (list (f true) (f false)))

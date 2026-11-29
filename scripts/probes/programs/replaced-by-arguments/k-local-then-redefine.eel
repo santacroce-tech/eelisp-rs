@@ -1,0 +1,1 @@
+(defn f (a) (list a (do (def a 5) a) a)) (println (f 1))

@@ -1,0 +1,1 @@
+(defn f () (def y 1) (def g (fn () y)) (def y 2) (g)) (println (f))

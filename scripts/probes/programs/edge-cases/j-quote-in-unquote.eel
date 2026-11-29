@@ -1,0 +1,1 @@
+(def y :global) (defn f () (def g (fn () y)) `(a ,(def y 5)) (g)) (println (f))

@@ -1,0 +1,1 @@
+(println (try (let (ev? (fn (n) (if (= n 0) true (od? (- n 1)))) od? (fn (n) (if (= n 0) false (ev? (- n 1))))) (ev? 10)) (catch e (dict-get e :message))))

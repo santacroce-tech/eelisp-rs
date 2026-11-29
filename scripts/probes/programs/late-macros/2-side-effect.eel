@@ -1,0 +1,5 @@
+(def n 0)
+(defn f () (m (set! n (+ n 1))))
+(defmacro m (x) :skipped)
+(println (try (f) (catch e (str "ERR " (dict-get e :message)))))
+(println n)

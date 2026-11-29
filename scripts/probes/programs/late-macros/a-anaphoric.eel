@@ -1,0 +1,3 @@
+(defn f (it2) (m))
+(defmacro m () 'it2)
+(println (try (f 5) (catch e (dict-get e :message))))

@@ -1,0 +1,5 @@
+(def k 100)
+(defn make (k) (fn (y) (m y)))
+(def g (make 3))
+(defmacro m (x) `(+ ,x k))
+(println (g 4))

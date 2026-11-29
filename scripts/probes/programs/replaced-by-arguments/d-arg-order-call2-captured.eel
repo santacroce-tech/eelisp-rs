@@ -1,0 +1,1 @@
+(defn f (x) (let (inc (fn () (set! x 10) x)) (+ x (inc)))) (println (f 1))

@@ -1,0 +1,4 @@
+(defn make (a) (fn (x) (m a x)))
+(def g (make 10))
+(defmacro m (a b) `(+ ,a ,b))
+(println (g 5))

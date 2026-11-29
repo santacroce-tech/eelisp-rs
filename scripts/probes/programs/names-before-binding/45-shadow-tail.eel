@@ -1,0 +1,1 @@
+(defn f (n) (let (n n g (fn () n)) (if (= n 0) (g) (f (- n 1))))) (println (f 5000))

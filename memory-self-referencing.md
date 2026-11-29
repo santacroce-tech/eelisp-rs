@@ -179,6 +179,15 @@ main (4d1ca29, merged into exp/register-vm)
 - **Only write what was run.** If something was worked out but not tried, say so, or try it.
 - **Ask the user** about merging, language changes and the default engine.
 - Commit and push only on the experiment branches.
+- **Leave nothing only on the local machine** (the user, 2026-11-29: "i want to have the code on the
+  repository for sure"). Before stopping, push every branch and tag, and save useful tools in the
+  repository. Check with `git status` in every worktree, `git stash list`, and
+  `git log --oneline --branches --tags --not --remotes`. That last one should list only the four
+  commits of `backup-pre-rewrite-2026-08-09`, an old local copy from before the history was
+  rewritten. Its files are exactly those of public commits (61c23fb and before). Don't push it
+  unless the user asks: the rewrite may have removed something on purpose. **The repository is
+  public**, so check for secrets and private details before pushing, and never commit
+  `.deploy.env`.
 
 ## Verification (run before committing engine changes)
 
@@ -221,6 +230,8 @@ input), `tests/bootstrap.rs`, `tests/registers.rs`, `tests/late_macros.rs`,
   and compile numbers in chapter 25 come from. Compare only within one run.
 - `scripts/compare-engines.sh [folder] [--all]`: runs each `.eel` program in a folder in both
   engines. By default, the 14 in `docs/plans/known-differences/` that still differ.
+- `scripts/probes/` (see its README): the programs and generators that found the differences in
+  chapter 25, to run again. Put new ones there too, not only in a scratch folder.
 - `examples/front_end.rs <dir>`: read / compile / assemble times. `examples/read_kinds.rs`: ns per
   character by kind of text. `examples/prof_compile.rs <dir>`: compiling alone.
   `examples/bench.rs <dir>`: eeditor's snippets, interpreter vs compiled.

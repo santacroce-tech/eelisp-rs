@@ -1,0 +1,4 @@
+(defn f (go x) (if go (m x) :not-yet))
+(println (f false 1))
+(defmacro m (x) `(list :expanded ',x))
+(println (f true 1))

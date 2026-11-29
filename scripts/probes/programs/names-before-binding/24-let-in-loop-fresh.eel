@@ -1,0 +1,1 @@
+(def y :global) (def fs (list)) (for-each i (list 1 2) (let (g (fn () y) y i) (set! fs (append fs (list g))))) (println (map (fn (g) (g)) fs))

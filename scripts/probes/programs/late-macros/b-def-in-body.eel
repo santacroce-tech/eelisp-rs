@@ -1,0 +1,3 @@
+(defn f () (mk y 5) y)
+(defmacro mk (n v) `(def ,n ,v))
+(println (try (f) (catch e (dict-get e :message))))
