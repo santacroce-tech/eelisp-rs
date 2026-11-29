@@ -199,11 +199,16 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    meets it), not every time the caller runs. So a macro redefined since isn't seen by callers
    compiled before, with no error. Likewise a function or builtin redefined as a macro: callers
    compiled before still compute the arguments, then stop with "macro … reached at run time".
-4. A `def` made *after* a closure in the same local scope isn't seen by that closure (the
-   interpreter's closure keeps the whole scope and would find it; compiled code resolved the name
-   to the global when it compiled the closure).
+4. **Fixed, except for rare cases** (chapter 25, `tests/late_defs.rs`): a closure sees variables
+   bound after it was made, whether by `def`, `let` or `loop`. It was wider than first listed: a
+   function in a `let` couldn't call itself. Still different: a form with a `def` that looking
+   ahead didn't find is compiled again, so its macros expand twice; a late macro's `def` isn't seen
+   (as in 2); a variable named like a command that takes a table name as written (`query`…), called
+   before it's bound, has that name evaluated.
 5. A malformed form left to the interpreter (`(set! (f) 1)`…) doesn't see local variables, so its
    error may read "undefined symbol" instead of the syntax error.
+6. Two parameters with the same name, `(fn (a a) …)`: the interpreter uses the first, compiled code
+   the second. Found while working on 4; not decided yet.
 
 Compiled code resolves local variables to slots and looks up only globals by name, with a cache
 (chapters 6 and 13). For how it compares with the interpreter, see chapter 15.

@@ -1,6 +1,6 @@
 # Where we are: a handoff for the next session
 
-*Written 2026-11-13, updated 2026-11-29, on branch `exp/register-vm` (tag `register-vm-14`). Read this first, then the files it points to. It
+*Written 2026-11-13, updated 2026-11-29, on branch `exp/register-vm` (tag `register-vm-15`). Read this first, then the files it points to. It
 says what was built, what was decided, how we work, and what's next.*
 
 ## The project in one paragraph
@@ -31,7 +31,7 @@ book"). Style: plain, concrete, numbers in tables, honest about what didn't work
 | 21–22 | compiling and reading again; the compiler builds code in one list |
 | 23 | word-sized values (NaN-boxing) prototyped, set aside |
 | 24 | what the machine pays: line-level profiling of the dispatch loop |
-| 25 | the known differences from the interpreter: late macros done, the other four to come |
+| 25 | the known differences from the interpreter: late macros, then names used before they're bound (`let` recursion); #5, #1, #3 and #6 to come |
 
 **Reading it as one page:** `python3 scripts/build-book.py` builds every chapter into
 `target/book/book.html` (chapter list, Lisp highlighting, links between chapters kept inside the
@@ -49,7 +49,7 @@ main (4d1ca29, merged into exp/register-vm)
  └ feat/bytecode-vm   closed PR #34 (chapters 1–13)
     └ exp/vm-redesign     tag vm-redesign-final (chapter 14)
        └ exp/compiled-default  tags compiled-default-1/2 (chapter 15)
-          └ exp/register-vm    PR #38, tags register-vm-base … register-vm-14 (chapters 16–25)
+          └ exp/register-vm    PR #38, tags register-vm-base … register-vm-15 (chapters 16–25)
 ```
 
 **The user decides about merging.** Their words: keep the branches "as a reference until we
@@ -76,10 +76,10 @@ cancelled; they don't matter.
 ## Verification (run before committing engine changes)
 
 ```sh
-cargo test --release                                  # 23 suites "test result: ok"
-EELISP_COMPILED=1 cargo test --release                # 23, compiled mode
-cargo test --release --no-default-features            # 22
-EELISP_COMPILED=1 cargo test --release --no-default-features   # 22
+cargo test --release                                  # 24 suites "test result: ok"
+EELISP_COMPILED=1 cargo test --release                # 24, compiled mode
+cargo test --release --no-default-features            # 23
+EELISP_COMPILED=1 cargo test --release --no-default-features   # 23
 cargo clippy --all-targets --release -- -D warnings   # and with: cargo +1.99.1 clippy …
 cargo build --no-default-features --target wasm32-unknown-unknown --lib --release
 ```
@@ -94,10 +94,13 @@ generations (2 and 3 must be identical) and cross-checks against the interpreter
 `--from-source` when the new source defines and uses a macro in the same file. Then commit
 `boot/compiler.image` with the source. The referees: `tests/compiler.rs` (517 snippets against the
 interpreter, four setups), `tests/reader.rs` (the EELisp reader against the Rust one on hostile
-input), `tests/bootstrap.rs`, `tests/registers.rs`, `tests/late_macros.rs`.
+input), `tests/bootstrap.rs`, `tests/registers.rs`, `tests/late_macros.rs`,
+`tests/late_defs.rs`.
 
 ## Measuring
 
+- Run build-and-measure steps under `set -e`, and compare the new binary with the old (`cmp`)
+  before timing it: an edit that failed was once timed as if it had worked (chapter 25).
 - macOS scans newly built binaries (XProtect), which can slow everything by half. Check `uptime`,
   alternate the versions and keep the best of 10 or more runs.
 - `scripts/ab.sh <before> <after> [rounds]`: builds both commits in worktrees, alternates runs of
@@ -124,10 +127,10 @@ eeditor's snippet files (108 KB, 157 forms), compiled mode:
 
 | | chapter 15 start | now |
 |---|---|---|
-| read | 43.4 ms | 19.2 ms |
-| compile | 14.9 ms | 13.5 ms |
-| assemble | 0.9 ms | 0.9 ms |
-| total load | 65 ms | 34.5 ms |
+| read | 43.4 ms | 18.2 ms |
+| compile | 14.9 ms | 14.1 ms |
+| assemble | 0.9 ms | 0.8 ms |
+| total load | 65 ms | 34.0 ms |
 | interpreter, same files | 1.4 ms | 1.4 ms |
 
 Running compiled code is 1.0–2.0× faster than before the register work (loops and tail calls
@@ -142,8 +145,9 @@ it (chapter 24).
   and **intrinsics**: `nth`, `dict-get`, `=`, `!=`, `head`, `length`, `empty?`, `nil?`, `list?`,
   `symbol?`, `not`), `call-global` / `tail-call-global` (arguments computed into the callee's
   first registers, entered in place), `call-at` / `tail-call-at` (the function in a register
-  first, as Lua's CALL; for callees unknown at compile time), `jump-if-not`, `return-value`, and `late-macro` (a check between a call's head and its
-  arguments: chapter 25).
+  first, as Lua's CALL; for callees unknown at compile time), `jump-if-not`, `return-value`, `late-macro` (a check between a call's head and its
+  arguments) and `jump-if-unbound` (both chapter 25). An instruction must stay 12 bytes: the
+  build checks.
 - A register write is a new binding (as `init-local`), not a write through a closure's cell.
 - The compiler (`compiler-to-dest` and friends) emits register code for calls, `let`, `if`,
   `and`, `or`; builds each function's code in one `list-builder` (`out` parameter). `recur`,
@@ -151,11 +155,12 @@ it (chapter 24).
 
 ## Open, in order of the roadmap
 
-1. **Finish step 4: compiled mode as the default.** The five known differences from the
-   interpreter are in `docs/plans/roadmap.md` (Status, "Known differences"): fix each with a test
-   or accept it, with its own commit and its own section in chapter 25. Late macros (#2) are
-   mostly fixed; what's left of them is listed there. **Next: a `def` made after a closure in the
-   same scope (#4)**, then #5, #1 and #3. #3 now includes redefining a function or a macro as a
+1. **Finish step 4: compiled mode as the default.** The known differences from the
+   interpreter (now six) are in `docs/plans/roadmap.md` (Status, "Known differences"): fix each with a test
+   or accept it, with its own commit and its own section in chapter 25. Late macros (#2)
+   and names used before they're bound (#4) are fixed except for rare cases, listed there. **Next:
+   the errors of malformed forms (#5)**, then #1, #3 and #6 (repeated parameter names). Run small
+   programs in both engines first: #2 and #4 were both much wider than the roadmap said. #3 now includes redefining a function or a macro as a
    macro. Then the user decides on compiled-by-default and on merging PR #38.
 2. **Retire the stack instructions** (step 4 of `register-vm.md`) once compiled code rarely uses
    them (`recur`, `loop`, `try`, closures, quasiquote would need register forms first).

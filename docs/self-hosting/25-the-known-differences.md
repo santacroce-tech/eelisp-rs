@@ -1,7 +1,8 @@
 # 25. The known differences
 
-*Branch: `exp/register-vm`. Tags: `register-vm-13` (before), `register-vm-14` (late macros). Tests:
-`tests/late_macros.rs`.*
+*Branch: `exp/register-vm`. Tags: `register-vm-13` (before), `register-vm-14` (late macros),
+`register-vm-15` (names used before they're bound). Tests: `tests/late_macros.rs`,
+`tests/late_defs.rs`.*
 
 Compiled code had five known differences from the interpreter, listed in
 [the roadmap](../plans/roadmap.md). Before compiled mode can be the default, each one has to be
@@ -129,3 +130,117 @@ and give a wrong answer with no error. With a global `y` set to `:global`, a fun
 `(mk y 5)` (a late macro that expands to a `def`) and then returns `y` gives 5 interpreted and
 `:global` compiled. With a global `k` set to 100, a closure made where `k` is 3 calls a late
 `(m 4)` that expands to `(+ 4 k)`: 7 interpreted, 104 compiled.
+
+## Names used before they're bound
+
+*Tag: `register-vm-15`. Tests: `tests/late_defs.rs`.*
+
+The roadmap's fourth difference was "a `def` made after a closure in the same local scope isn't
+seen by that closure". Of 19 programs run in both engines, 16 differed, 14 of them with a wrong
+value and no error. Two of the causes weren't `def` at all, and that led to a question nobody had
+asked: does a function in a `let` see itself?
+
+```lisp
+(let (f (fn (n) (if (= n 0) :done (f (- n 1))))) (f 3))
+; interpreted: :done        compiled: Undefined symbol: f
+```
+
+**It didn't.** The interpreter keeps all of a `let`'s variables in one scope, and a closure holds
+the scope, not the variables it had when the closure was made. So a function in a `let` can call
+itself, and two functions in one can call each other. Compiled code decided what each name meant
+when it reached it: `f` wasn't bound yet, so it was the global `f`. None of the differential
+test's 517 snippets does this. With more programs, 25 of 32 differed, 20 of them silently.
+
+One more, found later, calls the wrong function and gives a plausible answer:
+
+```lisp
+(let (f (fn (n) (list :outer n)))
+  (let (f (fn (n) (if (= n 0) :done (f (- n 1))))) (f 2)))
+; interpreted: :done        compiled: (:outer 1)
+```
+
+### A block that looks ahead
+
+A block now looks ahead for the names it will bind: its `let` or `loop` variables, and the `def`s
+in its forms, except those inside forms with a scope of their own. When a function inside the block
+uses such a name before it's bound, the name gets its slot then. The closure captures the slot
+unbound, and in this machine an unbound slot already means the global of that name (chapter 6).
+When the binding comes, it writes through to the same cell, so the closure sees it. A `let` with
+no such closure compiles to the code it did before.
+
+In a `loop`, `recur` can go back to a use from after the binding, so there any use counts, not
+only a closure's.
+
+Three cases needed more:
+
+- **An outer scope binds the name too.** Until the inner one is bound, the name means the outer
+  one, not the global. It resolves to `(either early outer)`, read with a new instruction,
+  `jump-if-unbound`, which is emitted only for such names.
+- **A macro makes the `def`.** Looking ahead doesn't expand macros, since that would expand them
+  all twice. Instead, when the compiler reaches a `def` in a block that had looked ahead and didn't
+  find it, it compiles the whole form again with that name added to every look ahead (three
+  times at most, since a macro can make up a new name each time). In a block that doesn't bind the
+  name, it's never bound, so it still means what it means outside. This also catches the `def`s
+  that looking ahead skips, such as one in a `let`'s value.
+- **The name is also a global macro's**, such as a variable called `when`. Until it's bound it
+  means the macro, so a call to it gets the late-macro check from the first part of this chapter.
+  The first attempt had no check there, and turned a wrong value into an error. A local `defmacro`
+  after the closure is checked too.
+
+### What it costs, in five attempts
+
+Each attempt is a commit. Each row is measured against the build from before this work, the two
+taking turns in one run (best of 12 for the first two, 15 for the others). Compare the
+percentages, since the machine's speed varies between runs:
+
+| | compile | change |
+|---|---|---|
+| 1: every block looks ahead | 12.87 → 14.94 ms | +16% |
+| 2: only a block with a function inside, or a loop | 12.79 → 14.03 ms | +10% |
+| 3: one dict for a block's names, bound or to come | 12.61 → 13.69 ms | +9% |
+| 4: outer variables, defs made by macros, macro names | 12.59 → 14.06 ms | +12% |
+| 5: cheaper blocks and global reads | 12.53 → 14.14 ms | +13%, reverted |
+| final: 4, and local macros after a closure | 12.52 → 14.11 ms | +13% |
+
+The second attempt rests on one observation: these names matter early only to a function inside
+the block, and most blocks have none. The third came from counting calls. Looking ahead made few
+of the extra ones; most came from finding names, where a name that a block didn't have now took
+two lookups. After it, with looking ahead switched off, compiling still took 13.02 ms, against
+12.35 for the build from before and 13.55 with it on. So it was about half what each block now
+carries and half looking ahead. Neither is one large cost, and the fifth attempt, aimed at the
+first half, gained nothing.
+
+Two things went wrong on the way:
+
+- **The third attempt was measured before it existed.** The script that edits the source stopped
+  at a comment it didn't find and changed nothing, but the rest ran anyway and timed the second
+  attempt again. It showed: the image was reported as "unchanged", and the two times were
+  identical. After that, the steps stop at the first failure, and the new binary is compared with
+  the old one before it's timed.
+- **The first draft of `jump-if-unbound` made every instruction 16 bytes instead of 12**, because
+  its variable took two words. It was noticed before anything was timed, and the variable is
+  packed into one. The engine no longer builds if an instruction isn't 12 bytes.
+
+Loading the snippets went from 32.15 to 34.02 ms, and the image from 195,768 to 219,230 bytes.
+Running code costs nothing extra: in two runs of `scripts/ab.sh` against `d483787`, the commit
+before, every benchmark was between 0.99× and 1.02×. (They compare the fourth attempt; the only
+change since is in the compiler, not the machine.)
+
+Compiling is 13% slower, and that's the price of a `let` whose functions can call themselves.
+
+### What's left of it
+
+All 53 programs in `tests/late_defs.rs` agree. Three rare cases still differ, each run in both
+engines:
+
+- **A form compiled a second time expands its macros again**, so a macro with a side effect, such
+  as counting its uses, has it twice.
+- **A `def` made by a late macro** still isn't seen by the code after it, as the first part of
+  this chapter says, and a closure made before it doesn't see it either.
+- **A variable with the name of a command that takes a table name as written**, such as `query`,
+  called before it's bound: it means the command, as it should, but the table's name is evaluated
+  like any other argument.
+
+Another difference turned up that has nothing to do with this one. When a function has two
+parameters with the same name, as in `(fn (a a) …)`, the interpreter uses the first and compiled
+code the second. It's now the sixth on the roadmap's list, to be decided like the others.

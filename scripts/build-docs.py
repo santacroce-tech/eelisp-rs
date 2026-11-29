@@ -252,20 +252,21 @@ class Slugger:
 
 def inline(text, chapter):
     """Inline Markdown: code, images, links, bold, italic."""
-    parts = re.split(r"(`[^`]+`)", text)
-    out = []
-    for p in parts:
-        if p.startswith("`") and p.endswith("`") and len(p) > 1:
-            out.append("<code>" + html.escape(p[1:-1]) + "</code>")
-            continue
-        p = html.escape(p, quote=False)
-        p = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", lambda m: image(m.group(1), m.group(2)), p)
-        p = re.sub(r"\[([^\]]+)\]\(([^)]+)\)",
-                   lambda m: '<a href="{}">{}</a>'.format(link(m.group(2), chapter), m.group(1)), p)
-        p = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", p)
-        p = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<em>\1</em>", p)
-        out.append(p)
-    return "".join(out)
+    # code spans are set aside while the rest is converted, so bold, italic and links can hold them
+    codes = []
+
+    def set_aside(m):
+        codes.append("<code>" + html.escape(m.group(1)) + "</code>")
+        return "\x00{}\x00".format(len(codes) - 1)
+
+    p = re.sub(r"`([^`]+)`", set_aside, text)
+    p = html.escape(p, quote=False)
+    p = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", lambda m: image(m.group(1), m.group(2)), p)
+    p = re.sub(r"\[([^\]]+)\]\(([^)]+)\)",
+               lambda m: '<a href="{}">{}</a>'.format(link(m.group(2), chapter), m.group(1)), p)
+    p = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", p)
+    p = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<em>\1</em>", p)
+    return re.sub("\x00(\\d+)\x00", lambda m: codes[int(m.group(1))], p)
 
 
 def inline_cell(text, chapter):
@@ -374,14 +375,15 @@ def md_to_html(md, chapter, toc):
 
     while i < len(lines):
         line = lines[i]
-        fence = re.match(r"^```(\w*)\s*$", line)
+        # a code block; one inside a list item is indented, and loses that indentation
+        fence = re.match(r"^( *)```(\w*)\s*$", line)
         if fence:
             flush()
-            lang = fence.group(1)
+            indent, lang = fence.groups()
             j = i + 1
-            while not lines[j].startswith("```"):
+            while not lines[j].strip().startswith("```"):
                 j += 1
-            code = "\n".join(lines[i + 1:j])
+            code = "\n".join(l[len(indent):] if l.startswith(indent) else l for l in lines[i + 1:j])
             if lang == "mermaid":
                 out.append('<figure class="diagram">' + sequence_svg(code) + "</figure>")
             elif lang == "lisp":
