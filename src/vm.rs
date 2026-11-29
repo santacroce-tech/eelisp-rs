@@ -2142,9 +2142,9 @@ fn one<'a>(name: &str, args: &'a [Value]) -> Result<&'a Value, LispError> {
 /// ordinary call, which can be compiled to register code), or nil (an ordinary call to whatever
 /// is there when it runs). A compiler that knows only the first three treats the other two as
 /// ordinary calls, so an older image still builds a newer compiler.
-fn global_kind(name: &Value, env: &Env) -> Value {
+fn global_kind(name: &Value, program: &Env) -> Value {
     let Value::Symbol(s) = name else { return Value::Null };
-    match env::get_sym(&root_of(env), s) {
+    match env::get_sym(program, s) {
         Ok(Value::Macro(_)) => Value::Str("macro".into()),
         Ok(Value::Function(_)) => Value::Str("function".into()),
         Ok(Value::Builtin(b)) => match b.arg_mode {
@@ -2164,17 +2164,33 @@ pub fn register(env: &Env) {
         }
         Ok(close(&proto, env))
     });
-    builtin(env, "vm-run", |args, env| run_in(assemble(one("vm-run", args)?)?, root_of(env)));
-    builtin(env, "vm-global-kind", |args, env| Ok(global_kind(one("vm-global-kind", args)?, env)));
-    builtin(env, "vm-macroexpand", |args, env| {
+    register_program(env, root_of);
+}
+
+/// The builtins through which a compiler reaches the program it compiles: what its names mean,
+/// its macros, and running code in it. `program` says which global scope that is, given the
+/// caller's: the caller's own, unless the compiler has globals of its own (`register_for`).
+fn register_program(env: &Env, program: impl Fn(&Env) -> Env + Clone + 'static) {
+    let p = program.clone();
+    builtin(env, "vm-run", move |args, env| run_in(assemble(one("vm-run", args)?)?, p(env)));
+    let p = program.clone();
+    builtin(env, "vm-global-kind", move |args, env| Ok(global_kind(one("vm-global-kind", args)?, &p(env))));
+    builtin(env, "vm-macroexpand", move |args, env| {
         let form = one("vm-macroexpand", args)?;
         if let Value::List(items) = form {
             if let Some(Value::Symbol(h)) = items.first() {
-                if let Ok(Value::Macro(m)) = env::get_sym(&root_of(env), h) {
+                if let Ok(Value::Macro(m)) = env::get_sym(&program(env), h) {
                     return crate::eval::expand_macro(&m, &items[1..]);
                 }
             }
         }
         Ok(form.clone())
     });
+}
+
+/// Point the compiler whose globals are in `compiler` at the program whose globals are in
+/// `program`: from here on it compiles for that one (`Interpreter::set_compiled`).
+pub fn register_for(compiler: &Env, program: &Env) {
+    let program = program.clone();
+    register_program(compiler, move |_| program.clone());
 }

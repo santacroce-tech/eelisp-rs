@@ -16,6 +16,7 @@
 //! An image is plain EELisp text: one `(proto …)` form per top-level form of the source, in
 //! order. Loading it runs each one at the top level, which defines the compiler's functions.
 
+use crate::env::Env;
 use crate::interpreter::Interpreter;
 use crate::parser;
 use crate::printer::print_value;
@@ -62,8 +63,13 @@ fn image_of(it: &Interpreter, forms: Vec<Value>) -> Result<String, LispError> {
 
 /// Run an image's protos at the top level of `it`, in order.
 pub fn load_image(it: &Interpreter, image: &str) -> Result<(), LispError> {
+    load_image_in(&it.global, image)
+}
+
+/// The same, in any global scope.
+pub fn load_image_in(global: &Env, image: &str) -> Result<(), LispError> {
     for form in parser::parse(image)? {
-        vm::run_in(vm::assemble(&form)?, it.global.clone())?;
+        vm::run_in(vm::assemble(&form)?, global.clone())?;
     }
     Ok(())
 }

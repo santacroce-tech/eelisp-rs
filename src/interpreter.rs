@@ -185,18 +185,65 @@ impl Interpreter {
     /// still runs on the interpreter: `(eval …)`, agenda rules and sheet formulas.
     pub fn set_compiled(&self, on: bool) -> Result<(), LispError> {
         if on && self.compiler.borrow().is_none() {
-            crate::boot::load_image(self, crate::boot::IMAGE)?;
-            let compile = env::get(&self.global, "compile")?;
-            *self.compiler.borrow_mut() = Some(compile);
-            *self.reader.borrow_mut() = Some(env::get(&self.global, "read-top")?);
-            // the prelude, read by the EELisp reader and compiled: from here on, nothing the
-            // engine evaluates is read by Rust
-            self.compiled.set(true);
-            for form in self.read(prelude::PRELUDE)? {
-                self.compile_and_run(&form.value)?;
-            }
+            self.start_compiler()?;
         }
         self.compiled.set(on);
+        Ok(())
+    }
+
+    /// Load the compiler and the reader, and recompile the prelude. They're EELisp programs, so
+    /// they get global scopes of their own, with their own builtins and prelude: whatever the
+    /// program has redefined, or will, they keep working. They reach the program only through
+    /// `vm-global-kind`, `vm-macroexpand` and `vm-run` (`vm::register_for`).
+    fn start_compiler(&self) -> Result<(), LispError> {
+        let own = env::root();
+        builtins::register(&own);
+        let prelude = parser::parse(prelude::PRELUDE)?;
+        let name_of = |form: &Value| match form {
+            Value::List(items) => match items.get(1) {
+                Some(Value::Symbol(name)) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        for form in &prelude {
+            eval::eval(form.clone(), own.clone())?;
+        }
+        // the prelude's definitions the program hasn't replaced: those are recompiled for it
+        let mut unchanged = Vec::new();
+        for form in &prelude {
+            if let Some(name) = name_of(form) {
+                if let (Ok(a), Ok(b)) = (env::get_sym(&own, &name), env::get_sym(&self.global, &name)) {
+                    if same_source(&a, &b) {
+                        unchanged.push(form);
+                    }
+                }
+            }
+        }
+        crate::boot::load_image_in(&own, crate::boot::IMAGE)?;
+        let compile = env::get(&own, "compile")?;
+        let run = |form: &Value, global: &Env| {
+            let proto = eval::apply_value(&compile, std::slice::from_ref(form), &own)?;
+            crate::vm::run_in(crate::vm::assemble(&proto)?, global.clone())
+        };
+        // its own prelude first, while it still compiles for its own globals; then the program's
+        for form in &prelude {
+            run(form, &own)?;
+        }
+        crate::vm::register_for(&own, &self.global);
+        for form in unchanged {
+            run(form, &self.global)?;
+        }
+        // what a program may use of them, unless it has something by that name
+        for name in ["compile", "compile-run", "read-all", "read-top"] {
+            if env::get(&self.global, name).is_err() {
+                env::define(&self.global, name, env::get(&own, name)?);
+            }
+        }
+        // what the VM calls to expand a late macro
+        env::define(&self.global, "compiler-late-compile", env::get(&own, "compiler-late-compile")?);
+        *self.reader.borrow_mut() = Some(env::get(&own, "read-top")?);
+        *self.compiler.borrow_mut() = Some(compile);
         Ok(())
     }
 
@@ -469,5 +516,18 @@ fn open_database_file(path: &str) -> Result<Database, LispError> {
 impl Default for Interpreter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Are these the same definition, interpreted: the same parameters and body?
+fn same_source(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Function(a), Value::Function(b)) => {
+            b.code.is_none() && a.params == b.params && a.rest == b.rest && a.body == b.body
+        }
+        (Value::Macro(a), Value::Macro(b)) => {
+            b.code.is_none() && a.params == b.params && a.rest == b.rest && a.body == b.body
+        }
+        _ => false,
     }
 }
