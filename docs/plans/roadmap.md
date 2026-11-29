@@ -189,18 +189,24 @@ Known differences from the interpreter (deliberate for now, each with a test to 
 
 1. Calling something that isn't a function: the interpreter reports "expected function" before
    evaluating the arguments; compiled code evaluates them first, so an error in an argument wins.
-2. A macro defined *after* a function that uses it: the interpreter expands it when the function
-   runs; compiled code needed it when the function was compiled, and stops with "macro … reached
-   at run time".
-3. A macro is expanded once, when its caller is compiled, not every time the caller runs.
+2. **Mostly fixed** (chapter 25, `tests/late_macros.rs`): a macro defined after the code that uses
+   it. The call checks its head before computing its arguments, and expands it then if it's a
+   macro. Still different, when the macro comes late: a `def` in its expansion inside a function
+   isn't seen by the code after it; its expansion can't use an outer function's variable the call
+   doesn't mention (in both, a global of the same name would be used); and a function's own name,
+   inside it, isn't checked.
+3. A macro is expanded once, when its caller is compiled (or, if it came late, when the call first
+   meets it), not every time the caller runs. So a macro redefined since isn't seen by callers
+   compiled before, with no error. Likewise a function or builtin redefined as a macro: callers
+   compiled before still compute the arguments, then stop with "macro … reached at run time".
 4. A `def` made *after* a closure in the same local scope isn't seen by that closure (the
    interpreter's closure keeps the whole scope and would find it; compiled code resolved the name
    to the global when it compiled the closure).
 5. A malformed form left to the interpreter (`(set! (f) 1)`…) doesn't see local variables, so its
    error may read "undefined symbol" instead of the syntax error.
 
-Not yet measured: compiled code still looks variables up by name, like the interpreter, so it
-isn't expected to be much faster until the compiler resolves locals to slots.
+Compiled code resolves local variables to slots and looks up only globals by name, with a cache
+(chapters 6 and 13). For how it compares with the interpreter, see chapter 15.
 
 ## Later (dream list, independent of the steps above)
 

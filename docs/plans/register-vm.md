@@ -120,7 +120,8 @@ Each step is a commit (or several) on this branch, measured with `scripts/ab.sh`
 - **Next:** the VM has no single large cost left. Returning multiple values was considered for
   the reader and **dropped** (decided 2026-11-13): it isn't core Lisp (Common Lisp and Scheme have
   it, Clojure and Emacs Lisp don't), EELisp doesn't need it, and reading is already 2.2× faster
-  than at chapter 15. Open: making compiled mode the default (the known differences, merging).
+  than at chapter 15. Open: making compiled mode the default (the known differences, merging; late macros are done,
+  chapter 25: compiling 6% slower, running code unchanged).
   Step 4 waits until stack code is rare.
 
 ## What has to stay true
