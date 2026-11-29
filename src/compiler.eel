@@ -63,8 +63,8 @@
 ;;         declared anywhere in this top-level form, and every name a local defmacro binds in
 ;;         it, and the defs its looks ahead missed (:declared, :macros and :missed, shared by all
 ;;         its functions)
-;;   :lex  the blocks around this point, innermost first — {:fx :names :defs :ahead :pairs
-;;         :forms}: what each one's names are, as a dict of name → slot, or, for a name it will
+;;   :lex  the blocks around this point, innermost first — {:fx :names :defs :ahead
+;;         :source}: what each one's names are, as a dict of name → slot, or, for a name it will
 ;;         bind further on, true or (slot) (see "used before it's bound" below); which slots are
 ;;         unbound each time it starts; whether it has looked ahead for those names; and its
 ;;         bindings and forms, where it finds them
@@ -91,10 +91,11 @@
     ((dict-get fx :slots) (+ n 1))
     n))
 
-;; A new block, which will bind the names of `pairs` (a let's or loop's) and run `forms`.
-(defn compiler-new-block (fx pairs forms)
+;; A new block, which will bind the names of `pairs` (a let's or loop's) and run the forms of x
+;; after the first `skip` (they're taken out of x only if the block looks ahead).
+(defn compiler-new-block (fx pairs x skip)
   {:fx fx :names (compiler-box {}) :defs (compiler-box (list)) :ahead (compiler-box false)
-   :pairs pairs :forms forms})
+   :source (list pairs x skip)})
 
 ;; Bind name in block, to a new slot of the block's function. A name bound again in the same
 ;; block gets a new slot, and references after that see the new one.
@@ -147,9 +148,10 @@
   (if ((dict-get block :ahead))
     nil
     (let (found (list-builder) names ((dict-get block :names))
-          declared (dict-get (dict-get block :fx) :declared))
-      (for-each p (dict-get block :pairs) (found (head p)))
-      (compiler-defined-in (dict-get block :forms) found)
+          declared (dict-get (dict-get block :fx) :declared)
+          source (dict-get block :source))
+      (for-each p (head source) (found (head p)))
+      (compiler-defined-in (drop (nth source 2) (second source)) found)
       (for-each name ((dict-get (dict-get block :fx) :missed)) (found name))
       (for-each name (found)
         (if (dict-has names name) nil (set! names (dict-set names name true)))
@@ -250,7 +252,10 @@
   (and (compiler-maybe-local? name cx)
        (not (nil? (compiler-find name (dict-get cx :lex) (compiler-fx-id (dict-get cx :fx)))))))
 
-(defn compiler-load (name cx out) (compiler-access name (compiler-resolve name cx) '(load load-local load-cap) out))
+(defn compiler-load (name cx out)
+  (if (compiler-maybe-local? name cx)
+    (compiler-access name (compiler-resolve name cx) '(load load-local load-cap) out)
+    (out (list 'load name))))
 (defn compiler-store (name cx out) (compiler-access name (compiler-resolve name cx) '(set set-local set-cap) out))
 
 ;; Read or assign name at place, with the instruction of `ops` for a global, a local or a capture.
@@ -450,8 +455,11 @@
   (let (op (compiler-operand x cx))
     (cond
       op (out (list 'move r op))
-      (and (symbol? x) (nil? (compiler-resolve x cx))) (out (list 'global r x))
-      (symbol? x) (do (compiler-load x cx out) (out (list 'pop-to r)))
+      ;; a local that isn't an operand may be in either of two places
+      (symbol? x)
+        (if (compiler-local? x cx)
+          (do (compiler-load x cx out) (out (list 'pop-to r)))
+          (out (list 'global r x)))
       true
         (let (kind (compiler-head-kind x cx))
           (cond
@@ -732,7 +740,7 @@
 ;; built in a list of its own.
 (defn compiler-proto (name params body cx)
   (let (fx (dict-set (compiler-new-fx (dict-get cx :fx)) :name name)
-        block (compiler-new-block fx (list) body)
+        block (compiler-new-block fx (list) body 0)
         code (list-builder))
     (for-each b (dict-get cx :lex) (compiler-look-ahead b))
     (for-each p (compiler-param-names params) (compiler-declare p block))
@@ -799,7 +807,7 @@
 
 (defn compiler-let (x cx tailp out)
   (let (pairs (compiler-let-pairs (nth x 1))
-        block (compiler-new-block (dict-get cx :fx) pairs (drop 2 x))
+        block (compiler-new-block (dict-get cx :fx) pairs x 2)
         inner (compiler-enter cx block)
         code (list-builder))
     (compiler-bind pairs block inner code)
@@ -829,7 +837,7 @@
 ;; (loop (a 1 b 2) body): the body is one form; `recur` rebinds the slots and starts it again.
 (defn compiler-loop (x cx out)
   (let (pairs (if (list? (nth x 1)) (compiler-flat-pairs (nth x 1)) (list))
-        block (dict-set (compiler-new-block (dict-get cx :fx) pairs (drop 2 x)) :again true)
+        block (dict-set (compiler-new-block (dict-get cx :fx) pairs x 2) :again true)
         inner (compiler-enter cx block)
         code (list-builder)
         ahead (compiler-look-ahead block)
@@ -855,7 +863,7 @@
 ;; The handler runs with the error dict on the stack, bound to the catch name if there is one.
 (defn compiler-catch (c cx tailp out)
   (let (name (if (> (length c) 1) (nth c 1) nil)
-        block (compiler-new-block (dict-get cx :fx) (list) (drop 2 c))
+        block (compiler-new-block (dict-get cx :fx) (list) c 2)
         inner (compiler-enter cx block)
         code (list-builder))
     (if (symbol? name)
@@ -890,7 +898,7 @@
       (let (top-l (compiler-label) end-l (compiler-label))
         (compiler-expr (nth x 2) cx false out)
         (out (list 'const 0) (list 'label top-l) (list 'next-item end-l))
-        (let (block (compiler-new-block (dict-get cx :fx) (list) (drop 3 x))
+        (let (block (compiler-new-block (dict-get cx :fx) (list) x 3)
               inner (compiler-enter cx block)
               code (list-builder))
           (code (list 'init-local (compiler-declare var block)))
@@ -948,7 +956,7 @@
 (defn compiler-late-proto (form names)
   (compiler-again
     (fn (fx)
-      (let (block (compiler-new-block fx (list) (list)))
+      (let (block (compiler-new-block fx (list) (list) 0))
         (for-each n names
           (compiler-declare n block)
           (compiler-note-macro n {:fx fx}))
