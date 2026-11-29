@@ -10,7 +10,17 @@ use crate::eval::{apply_value, eval};
 use crate::value::*;
 
 pub fn register(env: &Env) {
+    // `b!(name, n, f)`: f indexes its first n arguments, so a call with fewer is an error, not a
+    // panic. It names the builtin as it was called (`head`, not `car`).
     macro_rules! b {
+        ($name:expr, $min:literal, $f:expr) => {
+            b!($name, |args: &[Value], env: &Env| {
+                if args.len() < $min {
+                    return Err(too_few($name, $min, args.len()));
+                }
+                $f(args, env)
+            })
+        };
         ($name:expr, $f:expr) => {
             env::define(
                 env,
@@ -29,17 +39,17 @@ pub fn register(env: &Env) {
     b!("-", sub);
     b!("*", mul);
     b!("/", div);
-    b!("mod", modulo);
-    b!("abs", absf);
+    b!("mod", 2, modulo);
+    b!("abs", 1, absf);
     b!("min", minf);
     b!("max", maxf);
     b!("sum", sumf);
     b!("avg", avgf);
-    b!("floor", floorf);
-    b!("ceil", ceilf);
-    b!("round", roundf);
-    b!("pow", powf);
-    b!("expt", powf); // Common Lisp / Scheme spelling of pow
+    b!("floor", 1, floorf);
+    b!("ceil", 1, ceilf);
+    b!("round", 1, roundf);
+    b!("pow", 2, powf);
+    b!("expt", 2, powf); // Common Lisp / Scheme spelling of pow
     // comparison / logic
     b!("=", eqf);
     b!("!=", nef);
@@ -47,62 +57,62 @@ pub fn register(env: &Env) {
     b!(">", gtf);
     b!("<=", lef);
     b!(">=", gef);
-    b!("not", notf);
+    b!("not", 1, notf);
     // strings
     b!("str", strf);
-    b!("str-len", str_len);
-    b!("str-upper", str_upper);
-    b!("str-lower", str_lower);
-    b!("str-split", str_split);
+    b!("str-len", 1, str_len);
+    b!("str-upper", 1, str_upper);
+    b!("str-lower", 1, str_lower);
+    b!("str-split", 2, str_split);
     b!("str-join", str_join);
-    b!("str-contains", str_contains);
+    b!("str-contains", 2, str_contains);
     b!("str-matches", str_matches);
-    b!("str-trim", str_trim);
-    b!("str-replace", str_replace);
-    b!("substr", substr);
-    b!("str-starts-with", str_starts_with);
-    b!("str-ends-with", str_ends_with);
+    b!("str-trim", 1, str_trim);
+    b!("str-replace", 3, str_replace);
+    b!("substr", 2, substr);
+    b!("str-starts-with", 2, str_starts_with);
+    b!("str-ends-with", 2, str_ends_with);
     // lists
     b!("list", listf);
-    b!("cons", cons);
-    b!("car", car);
-    b!("head", car);
-    b!("cdr", cdr);
-    b!("tail", cdr);
-    b!("nth", nth);
-    b!("length", length);
+    b!("cons", 2, cons);
+    b!("car", 1, car);
+    b!("head", 1, car);
+    b!("cdr", 1, cdr);
+    b!("tail", 1, cdr);
+    b!("nth", 2, nth);
+    b!("length", 1, length);
     b!("append", append);
-    b!("reverse", reversef);
-    b!("range", rangef);
-    b!("map", mapf);
-    b!("filter", filterf);
-    b!("reduce", reducef);
-    b!("empty?", emptyf);
-    b!("zip", zipf);
-    b!("sort-by", sort_by);
+    b!("reverse", 1, reversef);
+    b!("range", 1, rangef);
+    b!("map", 2, mapf);
+    b!("filter", 2, filterf);
+    b!("reduce", 3, reducef);
+    b!("empty?", 1, emptyf);
+    b!("zip", 2, zipf);
+    b!("sort-by", 2, sort_by);
     // dicts
     b!("dict", dictf);
-    b!("dict-get", dict_get);
-    b!("dict-set", dict_set);
-    b!("dict-keys", dict_keys);
-    b!("dict-values", dict_values);
-    b!("dict-has", dict_has);
+    b!("dict-get", 2, dict_get);
+    b!("dict-set", 3, dict_set);
+    b!("dict-keys", 1, dict_keys);
+    b!("dict-values", 1, dict_values);
+    b!("dict-has", 2, dict_has);
     b!("dict-merge", dict_merge);
     // types
-    b!("type", typef);
-    b!("number?", is_number);
-    b!("string?", is_string);
-    b!("bool?", is_bool);
-    b!("list?", is_list);
-    b!("nil?", is_nil);
-    b!("symbol?", is_symbol);
-    b!("keyword?", is_keyword);
-    b!("fn?", is_fn);
+    b!("type", 1, typef);
+    b!("number?", 1, is_number);
+    b!("string?", 1, is_string);
+    b!("bool?", 1, is_bool);
+    b!("list?", 1, is_list);
+    b!("nil?", 1, is_nil);
+    b!("symbol?", 1, is_symbol);
+    b!("keyword?", 1, is_keyword);
+    b!("fn?", 1, is_fn);
     // io / meta
     b!("print", printf);
     b!("println", printlnf);
-    b!("eval", evalf);
-    b!("apply", applyf);
+    b!("eval", 1, evalf);
+    b!("apply", 2, applyf);
     b!("error", errorf);
     b!("csv-parse", csv_parse);
     b!("csv-stringify", csv_stringify);
@@ -115,13 +125,18 @@ pub fn register(env: &Env) {
     b!("->string", to_string_f);
     b!("->number", to_number_f);
     b!("->bool", to_bool_f);
-    b!("parse", parse_f);
+    b!("parse", 1, parse_f);
     // dates
     b!("now", now_f);
     b!("today", today_f);
     b!("date-format", date_format_f);
-    b!("date-add", date_add_f);
-    b!("date-diff", date_diff_f);
+    b!("date-add", 2, date_add_f);
+    b!("date-diff", 2, date_diff_f);
+}
+
+#[cold]
+fn too_few(name: &str, min: usize, got: usize) -> LispError {
+    LispError::Arity { func: name.into(), expected: format!("{min} or more"), got }
 }
 
 // ---- strings (extended) ----
@@ -251,6 +266,11 @@ fn date_format_f(args: &[Value], _: &Env) -> Result<Value, LispError> {
 fn date_add_f(args: &[Value], _: &Env) -> Result<Value, LispError> {
     let date = as_str(&args[0], "date-add")?;
     let amount = as_num(&args[1])? as i64;
+    // weeks are counted as days, and the calendar's own offsets come on top: this leaves room for
+    // both, where a bigger amount would overflow and give a date that means nothing
+    if amount.unsigned_abs() > i64::MAX as u64 / 8 {
+        return Err(LispError::Runtime("date-add: the amount is too big".into()));
+    }
     let unit = match args.get(2) {
         Some(Value::Symbol(k)) => &**k,
         Some(Value::Keyword(k)) => k.as_str(),
