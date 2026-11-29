@@ -58,9 +58,10 @@
 ;; ── where variables live ───────────────────────────────────────────────
 ;;
 ;; The compiler's picture of the program at any point is a context, `cx`:
-;;   :fx   the function being compiled — {:id :slots :caps :parent :declared}: how many slots it
+;;   :fx   the function being compiled — {:id :slots :caps :parent :declared :macros}: how many slots it
 ;;         uses so far, the outer variables it captures, the function it's inside, and every name
-;;         declared anywhere in this top-level form (shared by all its functions)
+;;         declared anywhere in this top-level form, and every name a local defmacro binds in
+;;         it (:declared and :macros, shared by all its functions)
 ;;   :lex  the blocks around this point, innermost first — {:fx :names :defs}: the variables
 ;;         each one binds, as a dict of name → slot, and which slots a `def` made
 ;; At the top level :lex is empty, and a `def` is global.
@@ -77,7 +78,8 @@
 (defn compiler-new-fx (parent)
   (set! compiler-fx-n (+ compiler-fx-n 1))
   {:id compiler-fx-n :slots (compiler-box 0) :temps (compiler-box 0) :caps (compiler-box (list)) :parent parent
-   :declared (if (nil? parent) (compiler-box {}) (dict-get parent :declared))})
+   :declared (if (nil? parent) (compiler-box {}) (dict-get parent :declared))
+   :macros (if (nil? parent) (compiler-box {}) (dict-get parent :macros))})
 
 (defn compiler-new-slot (fx)
   (let (n ((dict-get fx :slots)))
@@ -466,14 +468,57 @@
        (not (and (symbol? (head x)) (dict-has compiler-specials (head x))
                  (not (compiler-into-special? x))))))
 
+;; Could the head of this call (one compiled with call-at) turn out to be a macro when it runs?
+;; A global can: it may be defined as one later. A local variable can't, unless a defmacro in this
+;; top-level form binds that name. A function's own name, called inside it, is taken to be itself.
+(defn compiler-maybe-macro? (h cx)
+  (cond
+    (not (symbol? h)) false
+    (compiler-local? h cx) (dict-has ((dict-get (dict-get cx :fx) :macros)) h)
+    true (not (compiler-inside? h (dict-get cx :fx)))))
+
+;; Is this function, or one it's inside, named name?
+(defn compiler-inside? (name fx)
+  (cond
+    (nil? fx) false
+    (= (dict-get fx :name) name) true
+    true (compiler-inside? name (dict-get fx :parent))))
+
+;; The local variables x mentions, each once, as (name place) — added to found, a dict box, and
+;; to vars, a list-builder.
+(defn compiler-late-vars (x cx found vars)
+  (cond
+    (symbol? x)
+      (if (and (compiler-maybe-local? x cx) (not (dict-has (found) x)))
+        (let (place (compiler-resolve x cx))
+          (found (dict-set (found) x true))
+          (if place (vars (list x place)) nil))
+        nil)
+    (list? x) (for-each y x (compiler-late-vars y cx found vars))
+    (dict? x) (for-each k (dict-keys x) (compiler-late-vars (dict-get x k) cx found vars))
+    true nil))
+
+;; The check between a call's head, in temporary d, and its arguments: if the head is a macro,
+;; the call is expanded then, its value goes to r (or is returned, if r is push), and the
+;; arguments and the call are skipped. Returns the label to put after the call, or nil.
+(defn compiler-late (x cx d r out)
+  (if (compiler-maybe-macro? (head x) cx)
+    (let (after-l (compiler-label) vars (list-builder))
+      (compiler-late-vars x cx (compiler-box {}) vars)
+      (out (list 'late-macro r (compiler-tmp d) after-l (empty? (dict-get cx :lex)) x (vars)))
+      after-l)
+    nil))
+
 ;; The function into temporary d, then its arguments after it, then call-at into r: the
 ;; function is read first, as stack code reads it, so a name that isn't defined fails before any
 ;; argument is computed.
 (defn compiler-call-at-into (x cx d r out)
   (compiler-use-tmp cx d)
   (compiler-to-reg (head x) cx d out)
-  (compiler-args-to (tail x) cx (+ d 1) out)
-  (out (list 'call-at r (compiler-tmp d) (length (tail x)))))
+  (let (after-l (compiler-late x cx d r out))
+    (compiler-args-to (tail x) cx (+ d 1) out)
+    (out (list 'call-at r (compiler-tmp d) (length (tail x))))
+    (if after-l (out (list 'label after-l)) nil)))
 
 ;; The same, its value left on the stack (or, in tail position, a tail call).
 (defn compiler-call-at (x cx tailp out)
@@ -481,8 +526,11 @@
     (if tailp
       (do (compiler-use-tmp cx d)
           (compiler-to-reg (head x) cx d out)
-          (compiler-args-to (tail x) cx (+ d 1) out)
-          (out (list 'tail-call-at (compiler-tmp d) (length (tail x)))))
+          (let (after-l (compiler-late x cx d 'push out))
+            (compiler-args-to (tail x) cx (+ d 1) out)
+            (out (list 'tail-call-at (compiler-tmp d) (length (tail x))))
+            ;; a late macro's value is on the stack here if its call couldn't replace the frame
+            (if after-l (out (list 'label after-l) (list 'return)) nil)))
       (do (compiler-call-at-into x cx d (compiler-tmp d) out)
           (out (list 'push (compiler-tmp d)))))))
 
@@ -560,7 +608,7 @@
 ;; A function body, as a proto: a new function whose first slots are its parameters. Its code is
 ;; built in a list of its own.
 (defn compiler-proto (name params body cx)
-  (let (fx (compiler-new-fx (dict-get cx :fx))
+  (let (fx (dict-set (compiler-new-fx (dict-get cx :fx)) :name name)
         block (compiler-new-block fx)
         code (list-builder))
     (for-each p (compiler-param-names params) (compiler-declare p block))
@@ -721,18 +769,44 @@
 (defn compiler-defmacro (x cx out)
   (if (and (>= (length x) 3) (symbol? (nth x 1)) (list? (nth x 2)))
     (compiler-define (nth x 1) cx true
-                     (fn () (out (list 'macro (compiler-proto (nth x 1) (nth x 2) (drop 3 x) cx)))) out)
+                     (fn ()
+                       (compiler-note-macro (nth x 1) cx)
+                       (out (list 'macro (compiler-proto (nth x 1) (nth x 2) (drop 3 x) cx)))) out)
     (compiler-interp x out)))
+
+;; Note that a defmacro in this top-level form binds name (see compiler-maybe-macro?).
+(defn compiler-note-macro (name cx)
+  (let (macros (dict-get (dict-get cx :fx) :macros))
+    (macros (dict-set (macros) name true))))
 
 ;; ── entry points ───────────────────────────────────────────────────────
 
-;; The bytecode for one top-level form, as a (proto …) form.
-(defn compile (form)
+;; The bytecode for one top-level form, as a (proto …) form. The VM and `compile` both call it,
+;; so a program that defines its own `compile` doesn't change what the VM does.
+(defn compiler-top (form)
   (let (fx (compiler-new-fx nil)
         code (list-builder))
     (compiler-expr form {:lex (list) :fx fx :declared (dict-get fx :declared) :tmp 0} true code)
     (list 'proto :name nil :params (list) :source (list form)
           :slots ((dict-get fx :slots)) :temps ((dict-get fx :temps)) :captures (list) :code (code))))
+
+;; The bytecode for one top-level form.
+(defn compile (form) (compiler-top form))
+
+;; A late macro's expansion, as the proto of a function of no arguments: what `late-macro` calls
+;; instead of the call it replaces. `names` are the local variables the call mentions; the
+;; proto's captures are positions in that list. Any of them may hold a macro.
+(defn compiler-late-proto (form names)
+  (let (fx (compiler-new-fx nil) block (compiler-new-block fx))
+    (for-each n names
+      (compiler-declare n block)
+      (compiler-note-macro n {:fx fx}))
+    (compiler-proto nil (list) (list form)
+                    (compiler-enter {:lex (list) :fx fx :declared (dict-get fx :declared) :tmp 0} block))))
+
+;; What the VM calls: at the top level the expansion is a top-level form, whose defs are global.
+(defn compiler-late-compile (form names top)
+  (if top (compiler-top form) (compiler-late-proto form names)))
 
 ;; Compile a top-level form and run it, in the global scope.
 (defn compile-run (form) (vm-run (compile form)))

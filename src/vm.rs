@@ -74,6 +74,7 @@
 //! | `(tail-call-global f r n)` | the same in tail position |
 //! | `(call-at d r n)` | `d` ← `(r r+1 … r+n)`: the function in register `r`, its arguments after it — the stack's order, function first, for any callee |
 //! | `(tail-call-at r n)` | the same in tail position |
+//! | `(late-macro d r L top form ((name src)…))` | if register `r` holds a macro, expand `form` with it now, run that with the variables listed (`src` is `(local i)` or `(cap i)`), its value to `d` (`push`: as a tail call), and go on at `L`; otherwise nothing. `top`: a top-level form, whose `def`s are global |
 //! | `(jump-if-not x L)` | jump when `x` is false or nil |
 //! | `(return-value x)` | return `x` |
 //!
@@ -156,6 +157,8 @@ pub enum Op {
     CallAt(u32, u32),
     /// `(tail-call-at r n)`: r; then `Ext(n, 0)`, then a `Return`, as `TailCallGlobal`.
     TailCallAt(u32),
+    /// `(late-macro d r L …)`: r, then an index in the proto's `lates`, which has the rest.
+    LateMacro(u32, u32),
     JumpIfNot(u32, u32),
     ReturnValue(u32),
     /// The operands of the instruction before it; never run.
@@ -225,8 +228,25 @@ pub struct Proto {
     /// For `(local i name)` operands, which hold the slot itself: each slot's name, as an index
     /// in `syms` (`u32::MAX` for none), read only when the slot isn't bound.
     pub slot_names: Vec<u32>,
+    /// What `LateMacro` needs when the head turns out to be a macro.
+    lates: Vec<Late>,
     /// Per name in `syms`: where `Load` last found it as a global (see `GlobalCache`).
     globals: Vec<std::cell::Cell<GlobalCache>>,
+}
+
+/// A call whose head wasn't known to be a macro when it was compiled (`late-macro`).
+struct Late {
+    /// The call as written.
+    form: Value,
+    /// The local variables it mentions, and where they are in this function.
+    names: Value,
+    vars: Vec<CapSource>,
+    top: bool,
+    /// Where the result goes (`STACK`: a tail call), and the instruction after the call.
+    dst: u32,
+    after: u32,
+    /// The macro it was last expanded with, and what that compiled to.
+    expanded: RefCell<Option<(Rc<Macro>, Rc<Proto>)>>,
 }
 
 /// Where a global's value was found: in which global scope, at which layout of the global scopes
@@ -472,11 +492,15 @@ fn def_slot(slot: &mut Slot, v: Value) {
 /// The cells a closure made from `proto` captures, from the frame creating it. A captured slot
 /// becomes a cell, shared from then on by the frame and the closure.
 fn capture(slots: &mut [Slot], sb: usize, upvals: &Option<Rc<[Cell]>>, proto: &Proto) -> Option<Rc<[Cell]>> {
-    if proto.captures.is_empty() {
+    capture_from(slots, sb, upvals, &proto.captures)
+}
+
+/// The same, given where each captured variable comes from.
+fn capture_from(slots: &mut [Slot], sb: usize, upvals: &Option<Rc<[Cell]>>, captures: &[CapSource]) -> Option<Rc<[Cell]>> {
+    if captures.is_empty() {
         return None;
     }
-    let cells: Vec<Cell> = proto
-        .captures
+    let cells: Vec<Cell> = captures
         .iter()
         .map(|c| match *c {
             CapSource::Local(j) => {
@@ -1115,6 +1139,15 @@ impl Vm {
                         Next::Done(v) => return Ok(v),
                     }
                 }
+                Op::LateMacro(r, i) => {
+                    if let Slot::Val(Value::Macro(_)) = &self.slots[sb + r as usize] {
+                        match self.late_macro(r, &proto.lates[i as usize], sb)? {
+                            Next::Stay => pc = proto.lates[i as usize].after as usize,
+                            Next::Switch => continue 'frame,
+                            Next::Done(v) => return Ok(v),
+                        }
+                    }
+                }
                 Op::Ext(..) => unreachable!("an instruction's operands were run as an instruction"),
             }
         }
@@ -1179,6 +1212,45 @@ impl Vm {
             _ => panic!("register {r} read before it was written (malformed bytecode)"),
         };
         self.call_regs(f, d, r + 1, n, tail_op, sb)
+    }
+
+    /// `late-macro`, when register `r` does hold a macro: the call is expanded and compiled (once
+    /// per macro) as a function of no arguments that captures the variables the call mentions,
+    /// and that function is called in its place.
+    #[cold]
+    #[inline(never)]
+    fn late_macro(&mut self, r: u32, late: &Late, sb: usize) -> Result<Next, LispError> {
+        let Slot::Val(Value::Macro(m)) = &self.slots[sb + r as usize] else { unreachable!() };
+        let m = m.clone();
+        let known = late.expanded.borrow().as_ref().filter(|(seen, _)| Rc::ptr_eq(seen, &m)).map(|(_, p)| p.clone());
+        let env = self.frames.last().expect("vm has no frame").env.clone();
+        let proto = match known {
+            Some(p) => p,
+            None => {
+                let Value::List(form) = &late.form else { unreachable!("late-macro's form is a list") };
+                let expansion = crate::eval::expand_macro(&m, &form[1..])?;
+                let compile = env::get(&root_of(&env), "compiler-late-compile")?;
+                let p = assemble(&apply_value(&compile, &[expansion, late.names.clone(), Value::Bool(late.top)], &env)?)?;
+                check_captures(&p, Some(late.vars.len() as u32), 0)?;
+                *late.expanded.borrow_mut() = Some((m, p.clone()));
+                p
+            }
+        };
+        // what it captures is given as positions in the list of variables
+        let sources: Vec<CapSource> = proto
+            .captures
+            .iter()
+            .map(|c| match *c {
+                CapSource::Local(j) => late.vars[j as usize],
+                CapSource::Cap(_) => unreachable!("checked when it was compiled"),
+            })
+            .collect();
+        let fr = self.frames.last_mut().expect("vm has no frame");
+        fr.pc = late.after as usize;
+        let tail = late.dst == STACK && self.handlers.len() == fr.handler0 as usize && self.marks.len() == fr.mark0 as usize;
+        let up = capture_from(&mut self.slots, sb, &fr.upvals, &sources);
+        self.stack.push(close_with(&proto, &env, up));
+        self.call_to(0, tail, late.dst)
     }
 
     /// Call `f` with the arguments in registers `r…r+n-1`, the result to `d`.
@@ -1530,6 +1602,7 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
         loop_slots: Vec::new(),
         named: Vec::new(),
         slot_names: vec![u32::MAX; nslots.map_or(0, |n| n as usize)],
+        lates: Vec::new(),
         globals: Vec::new(),
     };
     if let Some(n) = nslots {
@@ -1748,6 +1821,38 @@ pub fn assemble(form: &Value) -> Result<Rc<Proto>, LispError> {
                     p.code.push(Op::CallAt(d, r));
                     Op::Ext(n, 0)
                 }
+            }
+            "late-macro" => {
+                arity(6)?;
+                let dst = dest(&args[0], p.nslots, tbase)?;
+                let r = reg_of(&args[1], p.nslots, tbase)?;
+                let after = target(args.get(2))?;
+                let top = is_truthy(&args[3]);
+                if !matches!(&args[4], Value::List(l) if !l.is_empty()) {
+                    return Err(bad("late-macro's form must be a call"));
+                }
+                let Value::List(given) = &args[5] else { return Err(bad("late-macro's variables must be a list")) };
+                let (mut names, mut vars) = (Vec::new(), Vec::new());
+                for v in given.iter() {
+                    let (name, src) = instr(v)?;
+                    let (kind, at) = instr(src.first().unwrap_or(&Value::Null))?;
+                    vars.push(match &*kind {
+                        "local" => CapSource::Local(slot(at.first(), p.nslots)?),
+                        "cap" => CapSource::Cap(cap(at.first())?),
+                        other => return Err(bad(format!("a variable is in (local i) or (cap i), not ({other} …)"))),
+                    });
+                    names.push(Value::Symbol(name));
+                }
+                p.lates.push(Late {
+                    form: args[4].clone(),
+                    names: Value::List(Rc::new(names)),
+                    vars,
+                    top,
+                    dst,
+                    after,
+                    expanded: RefCell::new(None),
+                });
+                Op::LateMacro(r, p.lates.len() as u32 - 1)
             }
             other => return Err(bad(format!("unknown instruction {other}"))),
         };
