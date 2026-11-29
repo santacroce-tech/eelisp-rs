@@ -60,7 +60,8 @@ about this yet, so **ask first**: bring the builtin fixes (379646d, on branch
   (`b!(name, f, fast, intrinsic)`) and add #39's `b!(name, minimum, f)`.
 - Check that the VM can't skip the minimum check: intrinsics and fast arithmetic run inside
   `call1` and `call2`, without the builtin's own function.
-- `tests/builtin_args.rs` lists globals with `scope.vars`, which is private here: use
+- `tests/builtin_args.rs` comes with 379646d (it isn't on this branch yet). It lists globals with
+  `scope.vars`, which is private here: use
   `bindings()`. Run it in compiled mode too. It also covers builtins that are only here (`dict?`
   panics with no arguments).
 - Then compare the speed and write it up in the book.
