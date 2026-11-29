@@ -149,7 +149,7 @@
     (let (found (list-builder) names ((dict-get block :names))
           declared (dict-get (dict-get block :fx) :declared))
       (for-each p (dict-get block :pairs) (found (head p)))
-      (compiler-defined-in (dict-get block :forms) found)
+      (compiler-defined-in (dict-get block :forms) found (dict-get block :fx))
       (for-each name ((dict-get (dict-get block :fx) :missed)) (found name))
       (for-each name (found)
         (if (dict-has names name) nil (set! names (dict-set names name true)))
@@ -168,25 +168,28 @@
       slot)))
 
 ;; The names the forms define in the scope they run in: their defs, wherever they are in them,
-;; except inside forms with a scope of their own. Added to names, a list-builder.
+;; except inside forms with a scope of their own. Added to names, a list-builder; a defmacro's is
+;; noted as a macro too, so that a call compiled before it checks for one.
 (def compiler-scopes
   (reduce (fn (d s) (dict-set d s true)) {} '(quote quasiquote fn lambda let loop for-each catch)))
 (def compiler-definers {"def" true "defn" true "defun" true "defmacro" true})
-(defn compiler-defined-in (forms names)
+(defn compiler-defined-in (forms names fx)
   (for-each x forms
     (if (and (list? x) (not (empty? x)))
       (let (h (head x))
         (cond
-          (not (symbol? h)) (compiler-defined-in x names)
+          (not (symbol? h)) (compiler-defined-in x names fx)
           (dict-has compiler-scopes h) nil
           (and (dict-has compiler-definers h) (> (length x) 2))
             (let (target (nth x 1))
               (cond
-                (symbol? target) (names target)
+                (symbol? target)
+                  (do (names target)
+                      (if (= h 'defmacro) (compiler-note-macro target {:fx fx}) nil))
                 (and (list? target) (not (empty? target)) (symbol? (head target))) (names (head target))
                 true nil)
-              (if (and (= h 'def) (symbol? target)) (compiler-defined-in (drop 2 x) names) nil))
-          true (compiler-defined-in (tail x) names)))
+              (if (and (= h 'def) (symbol? target)) (compiler-defined-in (drop 2 x) names fx) nil))
+          true (compiler-defined-in (tail x) names fx)))
       nil)))
 
 ;; The innermost binding of name seen from function `here` (its id), as (block slot outside);

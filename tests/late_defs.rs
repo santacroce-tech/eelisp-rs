@@ -106,5 +106,8 @@ fn macros_and_late_defs() {
         ("macro def shadow", r#"(defmacro mk (n v) `(def ,n ,v)) (let (y :outer) (let (g (fn () y) a (g)) (mk y 5) (list a (g))))"#, "(:outer 5)"),
         ("late macro either", r#"(defn f (x) (let (g (fn () (m x)) a (g) x 10) (list a (g)))) (defmacro m (e) `(list ,e)) (f 1)"#, "((1) (10))"),
         ("late macro let recursion", r#"(defn f (n) (let (g (fn (i) (m (= i 0) :done (g (- i 1))))) (g n))) (defmacro m (c a b) `(if ,c ,a ,b)) (f 3)"#, ":done"),
+        ("local macro after a closure", r#"(let (g (fn (x) (m x))) (defmacro m (x) `(list ,x)) (g 1))"#, "(1)"),
+        ("def in a let's value", r#"(def y :global) (let (g (fn () y) a (def y 5)) (g))"#, "5"),
+        ("def in for-each's list", r#"(def y :global) (defn f () (def g (fn () y)) (for-each i (do (def y 5) (list 1)) nil) (g)) (f)"#, "5"),
     ]);
 }
