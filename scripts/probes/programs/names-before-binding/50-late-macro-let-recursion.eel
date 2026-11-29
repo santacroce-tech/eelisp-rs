@@ -1,0 +1,1 @@
+(defn f (n) (let (g (fn (i) (m (= i 0) :done (g (- i 1))))) (g n))) (defmacro m (c a b) `(if ,c ,a ,b)) (println (f 3))

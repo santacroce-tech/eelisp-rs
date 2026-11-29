@@ -1,0 +1,1 @@
+(defn f () (abs (do (set! abs (fn (x) :new)) -1))) (println (f))

@@ -1,0 +1,1 @@
+(println (let (y :outer) (loop (i 0 acc (list)) (if (= i 3) acc (do (def seen y) (def y i) (recur (+ i 1) (append acc (list seen))))))))

@@ -1,0 +1,4 @@
+(defn f (x) (if x (f nil) 1))
+(def g f)
+(defmacro f (x) :macro)
+(println (g true))

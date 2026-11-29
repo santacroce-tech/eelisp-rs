@@ -1,0 +1,1 @@
+(defn f () (def g (fn (x) (when x 1))) (defn when (a b) :local) (g true)) (println (f))

@@ -1,0 +1,4 @@
+(defn helper (x) (m x))
+(defn f (x) (helper x))
+(defmacro m (x) `(list ,x ,x))
+(println (map f (list 1 2)))

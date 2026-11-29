@@ -1,0 +1,1 @@
+(println (let (x false) (let (g (fn () (if x :yes :no)) a (g) x true) (list a (g)))))

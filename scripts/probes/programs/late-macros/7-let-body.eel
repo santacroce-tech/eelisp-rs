@@ -1,0 +1,1 @@
+(let (k 3) (defmacro m (x) `(+ ,x 1)) (println (m k)))

@@ -1,0 +1,5 @@
+(def n 0)
+(defn m (x) x)
+(defn f () (m (set! n (+ n 1))))
+(defmacro m (x) :skipped)
+(println (try (f) (catch e :error)) n)

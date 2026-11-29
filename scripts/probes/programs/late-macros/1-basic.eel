@@ -1,0 +1,3 @@
+(defn f (x) (m x))
+(defmacro m (x) `(list :expanded ',x))
+(println (f 1))

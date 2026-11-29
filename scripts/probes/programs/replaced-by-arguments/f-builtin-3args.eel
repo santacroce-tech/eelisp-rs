@@ -1,0 +1,1 @@
+(defn f () (substr (do (set! substr (fn (a b c) :new)) "hello") 1 2)) (println (f))

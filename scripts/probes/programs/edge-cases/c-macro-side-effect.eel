@@ -1,0 +1,1 @@
+(def n 0) (defmacro mk (a v) (do (set! n (+ n 1)) `(def ,a ,v))) (defn f () (def g (fn () y)) (mk y 5) (g)) (println (list (f) n))

@@ -1,0 +1,1 @@
+(def y :gy) (def z :gz) (defmacro mk2 (a b) `(do (def ,a 1) (def ,b 2))) (defn f () (def g (fn () (list y z))) (mk2 y z) (g)) (println (f))

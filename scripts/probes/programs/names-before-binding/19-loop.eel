@@ -1,0 +1,1 @@
+(def y :global) (println (loop (i 0) (do (def g (fn () y)) (def y i) (if (< i 2) (recur (+ i 1)) (g)))))

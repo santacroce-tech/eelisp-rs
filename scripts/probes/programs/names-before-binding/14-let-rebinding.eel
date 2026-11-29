@@ -1,0 +1,1 @@
+(println (let (a 1 g (fn () a) a 2) (list (g) a)))

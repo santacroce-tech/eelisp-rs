@@ -1,0 +1,1 @@
+(println (let (x 1) (list (let (g (fn (v) (set! x v)) a (g 10) x 3) (g 20) x) x)))

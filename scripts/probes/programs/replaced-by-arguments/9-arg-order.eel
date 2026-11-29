@@ -1,0 +1,1 @@
+(def x 1) (defn f () (+ x (do (set! x 10) x))) (println (f))

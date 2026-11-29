@@ -1,0 +1,5 @@
+(defn m (x) (list :function x))
+(defn f (x) (m x))
+(println (f 1))
+(defmacro m (x) `(list :macro ',x))
+(println (f 1))

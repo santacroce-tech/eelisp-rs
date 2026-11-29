@@ -1,0 +1,1 @@
+(println (try (let (g (fn (x) (m x))) (defmacro m (x) `(list ,x)) (g 1)) (catch e (dict-get e :message))))

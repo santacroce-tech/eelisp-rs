@@ -1,0 +1,1 @@
+(println (let (xs (list 1 2 3)) (let (xs (map (fn (x) (* x (length xs))) xs)) xs)))

@@ -1,0 +1,1 @@
+(defn h (x) :old) (defn f () (h (do (set! h (fn (x) :new)) 1))) (println (f))

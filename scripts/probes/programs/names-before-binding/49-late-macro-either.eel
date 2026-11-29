@@ -1,0 +1,1 @@
+(defn f (x) (let (g (fn () (m x)) a (g) x 10) (list a (g)))) (defmacro m (e) `(list ,e)) (println (f 1))

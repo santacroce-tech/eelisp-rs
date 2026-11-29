@@ -1,0 +1,1 @@
+(defn f () (max (do (set! max (fn (a b) :new)) 1) 2)) (println (f))

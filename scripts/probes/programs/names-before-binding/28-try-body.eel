@@ -1,0 +1,1 @@
+(def y :global) (defn f () (def g (fn () y)) (try (def y 5) (catch e nil)) (g)) (println (f))

@@ -1,0 +1,1 @@
+(defmacro mk (n v) `(def ,n ,v)) (println (let (y :outer) (let (g (fn () y) a (g)) (mk y 5) (list a (g)))))

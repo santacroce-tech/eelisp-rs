@@ -1,0 +1,1 @@
+(def y :global) (defn f () (def g (fn () (set! y 9))) (def y 5) (g) y) (println (list (f) y))

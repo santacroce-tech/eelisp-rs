@@ -1,0 +1,1 @@
+(def x 1) (defn g (a b) (list a b)) (defn f () (g x (do (set! x 10) x))) (println (f))

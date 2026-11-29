@@ -1,0 +1,1 @@
+(println (let (g (fn () (when true 1)) a (g) when (fn (x y) (list x y))) (list a (g))))

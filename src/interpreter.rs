@@ -1,6 +1,7 @@
 //! High-level API — the surface a host (REPL, native binding, WASM) calls (ANALYSIS §5).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(feature = "sqlite")]
@@ -34,7 +35,30 @@ pub struct Interpreter {
     /// The open sheets — shared with the `sheet-*` builtins.
     #[cfg(feature = "sqlite")]
     pub sheets: Rc<RefCell<crate::sheet::Sheets>>,
+    /// The compiler's `compile` function once compiled mode has loaded it (`set_compiled`), held
+    /// here so a program defining its own `compile` can't break the engine.
+    compiler: RefCell<Option<Value>>,
+    /// The EELisp reader's `read-top`, likewise: in compiled mode, source text is read by it.
+    reader: RefCell<Option<Value>>,
+    /// Whether top-level forms are compiled and run on the VM instead of interpreted.
+    compiled: std::cell::Cell<bool>,
+    /// Texts the EELisp reader has read, with what it read (`read`).
+    read_cache: RefCell<ReadCache>,
 }
+
+/// What the EELisp reader made of texts it has read before. Reading is pure (the same text gives
+/// the same forms, whatever the engine has defined), so an editor reloading files it has already
+/// loaded doesn't pay for reading them again. Compiling isn't pure (a macro defined since changes
+/// what a form compiles to), so only reading is remembered.
+///
+/// It holds at most `READ_CACHE_BYTES` of source text, and starts over when that fills up.
+#[derive(Default)]
+struct ReadCache {
+    texts: HashMap<Rc<str>, Rc<[parser::TopForm]>>,
+    bytes: usize,
+}
+
+const READ_CACHE_BYTES: usize = 4 << 20;
 
 impl Interpreter {
     /// In-memory database (the default).
@@ -129,11 +153,166 @@ impl Interpreter {
             database_error,
             #[cfg(feature = "sqlite")]
             sheets,
+            compiler: RefCell::new(None),
+            reader: RefCell::new(None),
+            compiled: std::cell::Cell::new(false),
+            read_cache: RefCell::new(ReadCache::default()),
         };
         if let Err(e) = it.eval_str(prelude::PRELUDE) {
             panic!("prelude failed to load: {}", e);
         }
+        // EELISP_COMPILED=1 starts every engine in compiled mode — how the whole test suite is run
+        // on the VM, and a way to try it in any host without changing the host.
+        if std::env::var("EELISP_COMPILED").is_ok_and(|v| v == "1" || v == "true") {
+            if let Err(e) = it.set_compiled(true) {
+                panic!("compiled mode failed to start: {}", e);
+            }
+        }
         it
+    }
+
+    // ── compiled mode ────────────────────────────────────────────────
+
+    /// Compile each top-level form and run it on the bytecode VM, instead of interpreting it
+    /// (docs/plans/roadmap.md, step 4). The first time it's turned on, the compiler is loaded from
+    /// its bootstrap image — compiled already, its source never interpreted — and the prelude is
+    /// recompiled, so its functions and macros run on the VM too.
+    ///
+    /// Source text is read by the EELisp reader (`src/reader.eel`) too, so from text to bytecode
+    /// it's EELisp throughout.
+    ///
+    /// Results are the same either way: the differential tests hold both engines to that. What
+    /// still runs on the interpreter: `(eval …)`, agenda rules and sheet formulas.
+    pub fn set_compiled(&self, on: bool) -> Result<(), LispError> {
+        if on && self.compiler.borrow().is_none() {
+            self.start_compiler()?;
+        }
+        self.compiled.set(on);
+        Ok(())
+    }
+
+    /// Load the compiler and the reader, and recompile the prelude. They're EELisp programs, so
+    /// they get global scopes of their own, with their own builtins and prelude: whatever the
+    /// program has redefined, or will, they keep working. They reach the program only through
+    /// `vm-global-kind`, `vm-macroexpand` and `vm-run` (`vm::register_for`).
+    fn start_compiler(&self) -> Result<(), LispError> {
+        let own = env::root();
+        builtins::register(&own);
+        let prelude = parser::parse(prelude::PRELUDE)?;
+        let name_of = |form: &Value| match form {
+            Value::List(items) => match items.get(1) {
+                Some(Value::Symbol(name)) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        for form in &prelude {
+            eval::eval(form.clone(), own.clone())?;
+        }
+        // the prelude's definitions the program hasn't replaced: those are recompiled for it
+        let mut unchanged = Vec::new();
+        for form in &prelude {
+            if let Some(name) = name_of(form) {
+                if let (Ok(a), Ok(b)) = (env::get_sym(&own, &name), env::get_sym(&self.global, &name)) {
+                    if same_source(&a, &b) {
+                        unchanged.push(form);
+                    }
+                }
+            }
+        }
+        crate::boot::load_image_in(&own, crate::boot::IMAGE)?;
+        let compile = env::get(&own, "compile")?;
+        let run = |form: &Value, global: &Env| {
+            let proto = eval::apply_value(&compile, std::slice::from_ref(form), &own)?;
+            crate::vm::run_in(crate::vm::assemble(&proto)?, global.clone())
+        };
+        // its own prelude first, while it still compiles for its own globals; then the program's
+        for form in &prelude {
+            run(form, &own)?;
+        }
+        crate::vm::register_for(&own, &self.global);
+        for form in unchanged {
+            run(form, &self.global)?;
+        }
+        // what a program may use of them, unless it has something by that name
+        for name in ["compile", "compile-run", "read-all", "read-top"] {
+            if env::get(&self.global, name).is_err() {
+                env::define(&self.global, name, env::get(&own, name)?);
+            }
+        }
+        // what the VM calls to expand a late macro
+        env::define(&self.global, "compiler-late-compile", env::get(&own, "compiler-late-compile")?);
+        *self.reader.borrow_mut() = Some(env::get(&own, "read-top")?);
+        *self.compiler.borrow_mut() = Some(compile);
+        Ok(())
+    }
+
+    /// Whether top-level forms are compiled (`set_compiled`).
+    pub fn is_compiled(&self) -> bool {
+        self.compiled.get()
+    }
+
+    /// Evaluate one top-level form, the way the engine is set to.
+    fn eval_form(&self, form: &Value) -> Result<Value, LispError> {
+        if self.compiled.get() {
+            self.compile_and_run(form)
+        } else {
+            eval::eval(form.clone(), self.global.clone())
+        }
+    }
+
+    /// The top-level forms of `src`, with their text and comments: by the EELisp reader in compiled
+    /// mode, by the Rust one otherwise. Both read the same forms and fail with the same errors
+    /// (`tests/reader.rs`).
+    fn read(&self, src: &str) -> Result<Vec<parser::TopForm>, LispError> {
+        if !self.compiled.get() || self.reader.borrow().is_none() {
+            return parser::top_forms(src);
+        }
+        if let Some(forms) = self.read_cache.borrow().texts.get(src) {
+            return Ok(forms.to_vec());
+        }
+        let forms = self.read_uncached(src)?;
+        let mut cache = self.read_cache.borrow_mut();
+        if src.len() <= READ_CACHE_BYTES {
+            if cache.bytes + src.len() > READ_CACHE_BYTES {
+                *cache = ReadCache::default();
+            }
+            cache.bytes += src.len();
+            cache.texts.insert(src.into(), forms.clone().into());
+        }
+        Ok(forms)
+    }
+
+    fn read_uncached(&self, src: &str) -> Result<Vec<parser::TopForm>, LispError> {
+        let reader = self.reader.borrow().clone();
+        match reader {
+            Some(read_top) => {
+                let forms = eval::apply_value(&read_top, &[Value::Str(src.into())], &self.global)?;
+                let bad = || LispError::Runtime("read-top returned something other than (form source comments)".into());
+                let Value::List(forms) = forms else { return Err(bad()) };
+                forms
+                    .iter()
+                    .map(|f| match f {
+                        Value::List(t) => match &t[..] {
+                            [value, Value::Str(source), Value::Str(comments)] => Ok(parser::TopForm {
+                                value: value.clone(),
+                                source: source.to_string(),
+                                comments: comments.to_string(),
+                            }),
+                            _ => Err(bad()),
+                        },
+                        _ => Err(bad()),
+                    })
+                    .collect()
+            }
+            _ => parser::top_forms(src),
+        }
+    }
+
+    fn compile_and_run(&self, form: &Value) -> Result<Value, LispError> {
+        let compile = self.compiler.borrow().clone().expect("compiled mode without a compiler");
+        let proto = eval::apply_value(&compile, std::slice::from_ref(form), &self.global)?;
+        crate::vm::run_in(crate::vm::assemble(&proto)?, self.global.clone())
     }
 
     /// Point the engine at another database file — a host whose workspace moved calls this. The
@@ -211,10 +390,10 @@ impl Interpreter {
 
     /// Evaluate all top-level forms, return the last result.
     pub fn eval_str(&self, src: &str) -> Result<Value, LispError> {
-        let forms = parser::top_forms(src)?;
+        let forms = self.read(src)?;
         let mut result = Value::Null;
         for f in forms {
-            let r = eval::eval(f.value.clone(), self.global.clone());
+            let r = self.eval_form(&f.value);
             self.follow_tables();
             result = r?;
             self.sources.borrow_mut().record(&f);
@@ -224,10 +403,10 @@ impl Interpreter {
 
     /// Evaluate all top-level forms, return each result.
     pub fn eval_all(&self, src: &str) -> Result<Vec<Value>, LispError> {
-        let forms = parser::top_forms(src)?;
+        let forms = self.read(src)?;
         let mut out = Vec::with_capacity(forms.len());
         for f in forms {
-            let r = eval::eval(f.value.clone(), self.global.clone());
+            let r = self.eval_form(&f.value);
             self.follow_tables();
             out.push(r?);
             self.sources.borrow_mut().record(&f);
@@ -289,6 +468,8 @@ impl Interpreter {
                 name: name.into(),
                 arg_mode: crate::value::ArgMode::Eval,
                 func: Box::new(move |args, _| f(args)),
+                fast: None,
+                intrinsic: None,
             })),
         );
     }
@@ -335,5 +516,18 @@ fn open_database_file(path: &str) -> Result<Database, LispError> {
 impl Default for Interpreter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Are these the same definition, interpreted: the same parameters and body?
+fn same_source(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Function(a), Value::Function(b)) => {
+            b.code.is_none() && a.params == b.params && a.rest == b.rest && a.body == b.body
+        }
+        (Value::Macro(a), Value::Macro(b)) => {
+            b.code.is_none() && a.params == b.params && a.rest == b.rest && a.body == b.body
+        }
+        _ => false,
     }
 }

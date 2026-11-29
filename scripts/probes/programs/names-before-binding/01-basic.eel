@@ -1,0 +1,1 @@
+(defn f () (def g (fn () y)) (def y 5) (g)) (println (try (f) (catch e (dict-get e :message))))
