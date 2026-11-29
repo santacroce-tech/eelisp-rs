@@ -212,14 +212,22 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    before it's bound, has that name evaluated.
 5. **Fixed** (chapter 25, `tests/malformed.rs`): malformed forms give the same error in both
    engines. Ten of them made the interpreter panic; eight are now syntax errors, and the other two
-   (`let` bindings with no name or value) bind nothing. Not compiled mode's, and still to
-   fix on its own: 53 of 98 builtins panic when called with no arguments, such as `(head)`.
+   (`let` bindings with no name or value) bind nothing. Not compiled mode's: builtins
+   called with too few arguments, such as `(head)`, still panic here. Draft PR #39 fixes 52 of
+   `main`'s 199; the fix isn't on this branch.
 6. Two parameters with the same name, `(fn (a a) …)`: the interpreter uses the first, compiled code
    the second. Found while working on 4; not decided yet.
 7. **Fixed** (chapter 25, `tests/own_globals.rs`): the compiler and the reader have a global
    scope of their own, so nothing a program redefines can break them. One internal name is still in
    the program's scope, `compiler-late-compile`: redefining it breaks only late macros. Turning
    compiled mode on also no longer replaces prelude functions the program has redefined.
+
+The programs in [known-differences/](known-differences/) still differ, each named by its number
+here: `scripts/compare-engines.sh` runs them in both engines.
+
+**Compiled mode as the default isn't decided** (2026-11-29). First, as a task of its own: test it,
+benchmark both engines, and document the results. Until then it stays opt-in, and nothing here
+goes to `main`.
 
 Compiled code resolves local variables to slots and looks up only globals by name, with a cache
 (chapters 6 and 13). For how it compares with the interpreter, see chapter 15.

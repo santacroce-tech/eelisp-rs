@@ -1,0 +1,1 @@
+(println (try (let (g (fn () (query nosuch)) a (try (g) (catch e (dict-get e :message))) query (fn (x) :mine)) a) (catch e (dict-get e :message))))

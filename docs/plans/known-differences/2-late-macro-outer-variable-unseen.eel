@@ -1,0 +1,4 @@
+(defn make (k) (fn (y) (m y)))
+(def g (make 3))
+(defmacro m (x) `(+ ,x k))
+(println (try (g 4) (catch e (dict-get e :message))))
