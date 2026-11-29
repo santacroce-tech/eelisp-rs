@@ -187,8 +187,11 @@ binary nobody can reproduce), and it is the reference for testing.
 
 Known differences from the interpreter (deliberate for now, each with a test to write when fixed):
 
-1. Calling something that isn't a function: the interpreter reports "expected function" before
-   evaluating the arguments; compiled code evaluates them first, so an error in an argument wins.
+1. **Fixed, except for builtins** (chapter 25, `tests/call_heads.rs`): a call reads its head, and
+   checks that it can be called, before it computes its arguments. Still different when a builtin
+   is redefined after a call to it was compiled: the arguments are computed before the new value
+   is checked, and if one of them makes the replacement, most calls use it. Fixing that too
+   makes compiling 68% slower and `fib` 0.87×, so it isn't done (tried and reverted).
 2. **Mostly fixed** (chapter 25, `tests/late_macros.rs`): a macro defined after the code that uses
    it. The call checks its head before computing its arguments, and expands it then if it's a
    macro. Still different, when the macro comes late: a `def` in its expansion inside a function
@@ -199,6 +202,8 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    meets it), not every time the caller runs. So a macro redefined since isn't seen by callers
    compiled before, with no error. Likewise a function or builtin redefined as a macro: callers
    compiled before still compute the arguments, then stop with "macro … reached at run time".
+   (Except a function's calls with an argument that could run code or fail: since 1 was fixed,
+   they expand the macro.)
 4. **Fixed, except for rare cases** (chapter 25, `tests/late_defs.rs`): a closure sees variables
    bound after it was made, whether by `def`, `let` or `loop`. It was wider than first listed: a
    function in a `let` couldn't call itself. Still different: a form with a `def` that looking
@@ -211,6 +216,11 @@ Known differences from the interpreter (deliberate for now, each with a test to 
    fix on its own: 53 of 98 builtins panic when called with no arguments, such as `(head)`.
 6. Two parameters with the same name, `(fn (a a) …)`: the interpreter uses the first, compiled code
    the second. Found while working on 4; not decided yet.
+7. **Next, and needed before compiled mode can be the default:** the compiler and the reader use
+   the program's globals, so a program that redefines one they use breaks everything compiled
+   after it. Of the 54 they use, compiled code goes wrong for 23 when they're redefined as a function
+   that does something else, and for 28 when redefined as a value: `(def list (list 1 2))`, or a program's own `second`, `drop`
+   or `filter`. They need globals of their own (chapter 25).
 
 Compiled code resolves local variables to slots and looks up only globals by name, with a cache
 (chapters 6 and 13). For how it compares with the interpreter, see chapter 15.

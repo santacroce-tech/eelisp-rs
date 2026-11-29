@@ -1,8 +1,9 @@
 # 25. The known differences
 
 *Branch: `exp/register-vm`. Tags: `register-vm-13` (before), `register-vm-14` (late macros),
-`register-vm-15` (names used before they're bound), `register-vm-16` (malformed forms). Tests:
-`tests/late_macros.rs`, `tests/late_defs.rs`, `tests/malformed.rs`.*
+`register-vm-15` (names used before they're bound), `register-vm-16` (malformed forms),
+`register-vm-17` (calling something that isn't a function). Tests: `tests/late_macros.rs`,
+`tests/late_defs.rs`, `tests/malformed.rs`, `tests/call_heads.rs`.*
 
 Compiled code had five known differences from the interpreter, listed in
 [the roadmap](../plans/roadmap.md). Before compiled mode can be the default, each one has to be
@@ -312,3 +313,100 @@ didn't change.
 Builtins have the same bug. Of 98 in `src/builtins.rs` called with no arguments, 53 panic, among
 them `(head)`, `(not)`, `(nth)` and `(map)`. It has nothing to do with the compiler and is the
 default engine's bug too, so it should be fixed on its own.
+
+## Calling something that isn't a function
+
+*Tag: `register-vm-17`. Tests: `tests/call_heads.rs`.*
+
+The roadmap's first difference: in a call to something that isn't a function, the interpreter
+reports it before computing the arguments, and compiled code computes them first. Of 1,413
+generated programs (19 kinds of head, 9 lists of arguments, up to 9 places), 888 differed and none
+panicked. The kind of head and the place made no difference. Every example looked at was the same:
+compiled code ran the arguments before it looked at the head. So their side effects happened, and
+an argument that failed gave its error instead.
+
+All of those programs end in an error, or in a `try` that catches one. Reading the VM for the cause
+turned up a case that doesn't. `call-global` reads its function after the arguments have run, so if
+one of them replaces the function, the new one is called:
+
+```lisp
+(defn h (x) :old)
+(defn f () (h (do (set! h (fn (x) :new)) 1)))
+(f)   ; interpreted: :old        compiled: :new
+```
+
+Of 20 such programs, 6 gave a different value with no error. So there were two problems. Some
+heads were read before the arguments but not checked, and others were read after them.
+
+### Heads read first: a check
+
+A head that is a local variable, an expression or a name unknown when compiled is already in a
+register before the arguments run (`call-at`). For many of those calls, the late-macro instruction
+already sits between the two. It now lets only a function or a builtin through. Anything else is
+the call's error, or a macro to expand. A call with no late-macro check, but with an argument that
+could run code or fail, gets `(check-call r)`: the same instruction with nothing to expand, so the
+dispatch loop has no new arm.
+
+All 1,800 programs the test generates for such heads agree; before, at least 900 of the first 1,500
+differed. (Each group's test stops at its first failing check, so the rest weren't counted.)
+Compiling the snippets took 14.15 ms before and 14.09 after, and loading 33.97 both times, the
+best of 15 runs each. Running was 0.97–1.02×; tail calls were at 0.97× both times.
+
+### Names known when compiled: two versions
+
+A call to a name that was a function or a builtin when its caller was compiled is the fast kind.
+The simple fix is to compile it like a call to an unknown name whenever an argument could run code
+or fail. That was measured two ways against the first fix, in copies of the repository, with the
+same programs taking turns (the best of 12 runs for compiling and loading, and of 10 for running):
+
+| | compile | load | running | image |
+|---|---|---|---|---|
+| the first fix | 14.36 ms | 34.01 ms | | 226,288 bytes |
+| B1: functions | 14.85 ms (+3%) | 35.44 ms | 0.99–1.00× | 251,013 bytes |
+| B2: functions and builtins | 24.17 ms (+68%) | 48.39 ms | `fib` 0.87×, calls 0.82× | 291,136 bytes |
+
+B2 passes every test, but it's far too slow. Nearly every nested expression, such as
+`(+ (fib …) (fib …))`, stops using `call1` and `call2`, which do arithmetic where the operands are
+(chapter 16). That would slow every program to protect those that redefine a builtin after
+compiling a call to it. It's a commit, followed by its revert.
+
+**B1 is kept.** Functions are where a valid program went wrong, and it costs 3% of compiling. It
+also helps late macros: when a function is redefined as a macro, calls compiled before that with
+an argument that could run code or fail now expand the macro.
+
+Together, the two fixes make compiling 4% slower and loading 3%: 13.94 → 14.56 ms and 33.54 →
+34.49 ms, the best of 12 runs each, against `221c200`, the commit before. Running is 0.97–1.03× in
+two runs of `scripts/ab.sh`. Tail calls were even in one and at 0.97× in the other.
+
+Builtins keep the difference. If one is redefined after a call to it was compiled, the call still
+computes its arguments before reading the builtin. When the replacement isn't a function, they
+run before the error; and when an argument itself makes the replacement, that one is called. Two
+ignored tests in `tests/call_heads.rs` show it. (Builtin calls that use the stack, such as ones
+with three arguments, do read the builtin first, but don't check it until the arguments have run.)
+
+## Found on the way: a program can break the compiler
+
+B2's first failure wasn't about call heads. After a program ran `(def substr 5)`, the engine
+couldn't evaluate anything, not even `n`. B2 only let the test get that far. The bug was already
+there.
+
+The compiler and the reader are EELisp programs, and **they use the same globals as the programs
+they compile**. They use 54 of the engine's names. Each one was redefined in turn, and then a small
+program that doesn't use it was run in both engines. The table counts the names for which
+compiled code gave a different result from the interpreter (an error, in most of those printed):
+
+| each of the 54 names redefined | compiled code differs |
+|---|---|
+| as a function that does something else | 23 |
+| as a value, `(def name 5)` | 28 |
+
+They aren't obscure names. `(def list (list 1 2))` makes the next definition fail with "expected
+function, got list". So do ordinary definitions of `second`, `drop` and `filter`, with errors that
+say nothing about the cause, such as "vm-assemble: a register expects a whole number". The
+compiler's own names start with `compiler-` and `reader-` so as not to collide (chapter 3), and a
+program may define its own `compile` (chapter 7). But nothing protects the builtins and prelude
+functions that the compiler calls.
+
+This is now the seventh on the roadmap's list, and it has to be fixed before compiled mode can be
+the default. It isn't fixed here. The compiler needs globals of its own, while `vm-global-kind` and
+`vm-macroexpand`, which ask about the program's names, must still see the program's.
